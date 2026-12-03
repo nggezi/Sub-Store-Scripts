@@ -316,6 +316,26 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     check('入口版: 默认 DoH 并发为 3', maxActive === 3, 'maxActive=' + maxActive);
   }
   {
+    // 默认覆盖三大运营商，每个运营商三个不同区域的入口网段。
+    const seen = new Set();
+    const utils = makeProxyUtils({
+      doh: async (o) => { seen.add(o.edns); return { answers: [] }; },
+    });
+    await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'a.example.com', port: 443 }],
+      args: {},
+      utils,
+      substore: { info: () => {} },
+      cache: new Map(),
+    });
+    const expected = [
+      '111.47.229.151', '112.17.0.1', '117.136.0.1',
+      '116.207.181.162', '113.108.0.1', '116.228.0.1',
+      '119.36.124.169', '221.4.0.1', '123.125.0.1',
+    ];
+    check('入口版: 默认 EDNS 为三网各三个', seen.size === 9 && expected.every((ip) => seen.has(ip)), [...seen].join(','));
+  }
+  {
     // resolveLimit 必须限制实际 DoH 请求总数，而不是只限制同时处理的节点数。
     let active = 0, maxActive = 0;
     const utils = makeProxyUtils({
