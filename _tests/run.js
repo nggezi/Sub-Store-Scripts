@@ -540,6 +540,51 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     });
     check('入口版: 相同域名并发解析只发一轮 DoH', calls === 9 && out.length === 2, 'calls=' + calls + ' out=' + out.length);
   }
+  {
+    // 失败源触发退避时，不能先等待再尝试下一个健康源。
+    const started = Date.now();
+    const utils = makeProxyUtils({
+      doh: async ({ url }) => {
+        if (url.includes('bad')) throw new Error('timeout');
+        return { answers: [{ type: 'A', data: '4.4.4.4' }] };
+      },
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [
+        { name: 'A', type: 'vless', server: 'a.example', port: 443 },
+        { name: 'B', type: 'vless', server: 'b.example', port: 443 },
+        { name: 'C', type: 'vless', server: 'c.example', port: 443 },
+      ],
+      args: {
+        dohs: ['https://bad.example/dns-query', 'https://good.example/dns-query'],
+        edns: [{ name: '移动', ip: '111.47.229.151' }],
+      },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","country":"美国","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: 失败源不阻塞健康源回退', Date.now() - started < 700 && out.length === 3 && out.every((node) => node.server === '4.4.4.4'), 'elapsed=' + (Date.now() - started));
+  }
+  {
+    // 全失败后的退避必须受上限约束，且运行时参数可覆盖。
+    const started = Date.now();
+    const utils = makeProxyUtils({ doh: async () => { throw new Error('timeout'); } });
+    await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'a.example', port: 443 }],
+      args: {
+        dohs: ['https://bad.example/dns-query'],
+        edns: [{ name: '移动', ip: '111.47.229.151' }],
+        resolveRetries: 1,
+        resolveBackoffAfter: 1,
+        resolveBackoffMs: 1000,
+        resolveBackoffMaxMs: 100,
+      },
+      utils,
+      substore: { info: () => {} },
+      cache: new Map(),
+    });
+    check('入口版: 全失败退避受上限约束', Date.now() - started < 500, 'elapsed=' + (Date.now() - started));
+  }
 
   // ---------------- mihomo 域名替换 ----------------
   {

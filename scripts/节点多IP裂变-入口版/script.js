@@ -30,6 +30,8 @@
  *   seq            true / false。节点名称是否追加序号，默认 false。
  *   resolveLimit   正整数。全局同时进行的 DoH 请求数，默认 3。
  *   geoipLimit     正整数。同时查询归属地的 IP 数，默认 3。
+ *   resolveRetries / resolveBackoffAfter / resolveBackoffMs / resolveBackoffMaxMs
+ *                  可选。覆盖 DoH 重试次数和线性退避参数。
  *   mode=link 时，$arguments 从脚本 URL 的 # 参数读取；只填写 UI 的 arguments 对象不会传入云端脚本。
  *
  * 注意：
@@ -65,6 +67,9 @@ async function operator(proxies = [], targetPlatform, context) {
 
     // 每次退避的基础毫秒数，实际等待 = base * 已退避轮次（简单线性退避）。
     resolveBackoffMs: 800,
+
+    // 单次退避等待上限，避免源持续失败时无限增长。
+    resolveBackoffMaxMs: 5000,
 
     // 查询记录类型：'A' 解析 IPv4，'AAAA' 解析 IPv6。
     type: 'A',
@@ -214,6 +219,10 @@ async function operator(proxies = [], targetPlatform, context) {
         if (arg.ip != null) CONFIG.manualIps = arg.ip;
         if (arg.resolveLimit != null) CONFIG.resolveLimit = toPositiveInt(arg.resolveLimit, CONFIG.resolveLimit, 32);
         if (arg.geoipLimit != null) CONFIG.geoipLimit = toPositiveInt(arg.geoipLimit, CONFIG.geoipLimit, 32);
+        if (arg.resolveRetries != null) CONFIG.resolveRetries = toPositiveInt(arg.resolveRetries, CONFIG.resolveRetries, 16);
+        if (arg.resolveBackoffAfter != null) CONFIG.resolveBackoffAfter = toNonNegativeInt(arg.resolveBackoffAfter, CONFIG.resolveBackoffAfter, 100);
+        if (arg.resolveBackoffMs != null) CONFIG.resolveBackoffMs = toNonNegativeInt(arg.resolveBackoffMs, CONFIG.resolveBackoffMs, 600000);
+        if (arg.resolveBackoffMaxMs != null) CONFIG.resolveBackoffMaxMs = toPositiveInt(arg.resolveBackoffMaxMs, CONFIG.resolveBackoffMaxMs, 600000);
       } else if (typeof arg === 'string') {
         // 非 JSON 的纯文本参数：直接当作 DoH 配置文本抽取（方便只填一段 nameserver）。
         const urls = extractDohUrls(arg);
@@ -330,15 +339,15 @@ async function operator(proxies = [], targetPlatform, context) {
     s.failStreak = 0;
     s.backoffRound = 0;
   };
-  const onResolveFail = async (url) => {
+  const onResolveFail = (url) => {
     const s = srcOf(url);
     s.failStreak += 1;
-    if (!CONFIG.resolveBackoffMs || !CONFIG.resolveBackoffAfter) return;
-    if (s.failStreak < CONFIG.resolveBackoffAfter) return;
+    if (!CONFIG.resolveBackoffMs || !CONFIG.resolveBackoffAfter) return 0;
+    if (s.failStreak < CONFIG.resolveBackoffAfter) return 0;
     s.backoffRound += 1;
-    const wait = CONFIG.resolveBackoffMs * s.backoffRound;
+    const wait = Math.min(CONFIG.resolveBackoffMs * s.backoffRound, CONFIG.resolveBackoffMaxMs || 5000);
     log(`rate-limit backoff: sleep ${wait}ms @ ${url} (failStreak=${s.failStreak}, round=${s.backoffRound})`);
-    await sleep(wait);
+    return wait;
   };
 
   // 从 dohs 列表中选一个起始源，并按 rotate 顺序返回要尝试的源序列。
@@ -364,6 +373,7 @@ async function operator(proxies = [], targetPlatform, context) {
 
     const task = (async () => {
       const targets = dohPlan();
+      let maxWait = 0;
       for (const url of targets) {
         try {
           // ProxyUtils.doh 是 Sub-Store 内置的 DoH 工具；edns 传 IP 字符串即启用 ECS。
@@ -386,10 +396,11 @@ async function operator(proxies = [], targetPlatform, context) {
         } catch (e) {
           // 该源失败，按源累计并可能退避，再试下一个源
           log(`resolve ${domain} via ${name || '?'} @ ${url} failed: ${(e && e.message) || e}`);
-          await onResolveFail(url);
+          maxWait = Math.max(maxWait, onResolveFail(url));
         }
       }
       // 所有源都失败
+      if (maxWait) await sleep(maxWait);
       return { ip, name, result: [] };
     })();
 
@@ -591,6 +602,13 @@ async function operator(proxies = [], targetPlatform, context) {
 function toPositiveInt(value, fallback, max) {
   const n = Number.parseInt(String(value), 10);
   if (!Number.isFinite(n) || n < 1) return fallback;
+  return Math.min(n, max);
+}
+
+// 非负整数参数：用于允许 0 关闭退避的场景。
+function toNonNegativeInt(value, fallback, max) {
+  const n = Number.parseInt(String(value), 10);
+  if (!Number.isFinite(n) || n < 0) return fallback;
   return Math.min(n, max);
 }
 

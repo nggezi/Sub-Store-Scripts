@@ -19,7 +19,7 @@
 
 ## 配置
 
-所有可调项集中在脚本**顶部 `CONFIG` 对象**，改配置只看开头即可。其中 `edns` / `dohs` / `doh` / `seq` / `resolveLimit` / `geoipLimit` 支持在「脚本操作」参数里运行时覆盖（见下方「参数」），其余项需直接改 `CONFIG`：
+所有可调项集中在脚本**顶部 `CONFIG` 对象**，改配置只看开头即可。其中 `edns` / `dohs` / `doh` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs` 支持在「脚本操作」参数里运行时覆盖（见下方「参数」），其余项需直接改 `CONFIG`：
 
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -27,6 +27,7 @@
 | `resolveRetries` | `3` | 单条解析最多尝试几个 DoH 源（换源重试上限） |
 | `resolveBackoffAfter` | `2` | 连续失败达该次数后插入退避等待（0 = 关闭） |
 | `resolveBackoffMs` | `800` | 退避基础毫秒，实际等待 = base × 已退避轮次（线性） |
+| `resolveBackoffMaxMs` | `5000` | 单次退避等待上限 |
 | `type` | `A` | 记录类型：`A` 解析 IPv4，`AAAA` 解析 IPv6 |
 | `edns` | 三网各 3 个 | ECS 线路列表，`name` 为线路标签，`ip` 为对应运营商/地区客户端 IP |
 | `seq` | `false` | 命名是否带序号 |
@@ -39,7 +40,7 @@
 
 ## 参数
 
-在「脚本操作」的参数中填写 **键 / 值**，可运行时覆盖：`edns` / `dohs` / `doh` / `ip` / `seq` / `resolveLimit` / `geoipLimit`。其中 `doh`/`dohs` 的值可直接粘一段 `nameserver:` 文本，脚本会自动抽取 DoH 地址（见下方「自定义 DoH」）。
+在「脚本操作」的参数中填写 **键 / 值**，可运行时覆盖：`edns` / `dohs` / `doh` / `ip` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs`。其中 `doh`/`dohs` 的值可直接粘一段 `nameserver:` 文本，脚本会自动抽取 DoH 地址（见下方「自定义 DoH」）。
 
 - 键 `edns`：JSON 数组，每个元素含 `name`（线路标签）和 `ip`（ECS 客户端 IP）
 
@@ -70,6 +71,7 @@
 - 键 `ip`：手动确认的入口 IP，格式为 `域名:IP1;IP2`，一行一个域名，支持 `*` 通配符；命中的域名会把公开解析结果和手动 IP 合并、去重后一起裂变
 - 键 `seq`：命名是否带序号，默认关闭（`false`）
 - 键 `resolveLimit` / `geoipLimit`：正整数，分别限制 DoH 总并发和地理查询并发
+- 键 `resolveRetries` / `resolveBackoffMaxMs`：正整数；`resolveBackoffAfter` / `resolveBackoffMs` 可为 `0`（关闭退避）
 
 > `mode=link` 时，云端脚本的实际参数来自 URL `#` 后面的键值，而不是仅保存在 Sub-Store 的 `arguments` 对象中。冒号、分号和换行需要做 URL 编码，例如：
 >
