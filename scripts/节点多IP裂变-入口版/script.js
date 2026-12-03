@@ -28,6 +28,7 @@
  *                    example.com:3.3.3.3;4.4.4.4
  *                  命中的域名会把公开解析结果和手动 IP 合并、去重后一起裂变。
  *   seq            true / false。节点名称是否追加序号，默认 false。
+ *   nodoh          true / false。true 时完全跳过 DoH，只用 ip 参数中的手动 IP。
  *   resolveLimit   正整数。全局同时进行的 DoH 请求数，默认 3。
  *   geoipLimit     正整数。同时查询归属地的 IP 数，默认 3。
  *   resolveRetries / resolveBackoffAfter / resolveBackoffMs / resolveBackoffMaxMs
@@ -99,6 +100,9 @@ async function operator(proxies = [], targetPlatform, context) {
 
     // 是否额外保留一条原始域名节点（未解析，直接用原 server）。
     keepOriginal: false,
+
+    // true 时跳过 DoH，只裂变 ip 参数中手动提供的 IP；没有映射的域名保持原节点。
+    noDoh: false,
 
     // 手动补充 IP（参数 key=ip）。格式：域名:IP1;IP2，可写多行。
     // 命中的域名会把这些 IP 追加到公开 DoH 解析结果之后，统一去重。
@@ -216,6 +220,7 @@ async function operator(proxies = [], targetPlatform, context) {
         }
         // seq 兼容 true / 'true' / 1 / '1'
         if (arg.seq != null) CONFIG.seq = arg.seq === true || arg.seq === 'true' || arg.seq === 1 || arg.seq === '1';
+        if (arg.nodoh != null) CONFIG.noDoh = arg.nodoh === true || arg.nodoh === 'true' || arg.nodoh === 1 || arg.nodoh === '1';
         if (arg.ip != null) CONFIG.manualIps = arg.ip;
         if (arg.resolveLimit != null) CONFIG.resolveLimit = toPositiveInt(arg.resolveLimit, CONFIG.resolveLimit, 32);
         if (arg.geoipLimit != null) CONFIG.geoipLimit = toPositiveInt(arg.geoipLimit, CONFIG.geoipLimit, 32);
@@ -545,7 +550,7 @@ async function operator(proxies = [], targetPlatform, context) {
       p && typeof p === 'object' ? { ...p } : p
     ));
 
-    log(`operator start, proxies=${(proxies || []).length}, edns lines=${CONFIG.edns.length}, dohs=${(CONFIG.dohs || []).length}, manual domains=${manualIpMap.exact.size + manualIpMap.patterns.length}, retries=${CONFIG.resolveRetries}`);
+    log(`operator start, proxies=${(proxies || []).length}, edns lines=${CONFIG.edns.length}, dohs=${(CONFIG.dohs || []).length}, manual domains=${manualIpMap.exact.size + manualIpMap.patterns.length}, nodoh=${CONFIG.noDoh}, retries=${CONFIG.resolveRetries}`);
 
     // 本次运行真正解析过的节点集合：只有它们才允许走裂变分支。
     // 不能只看 p._resolved_ips 是否存在——上游脚本（或历史残留）可能把该字段
@@ -564,10 +569,17 @@ async function operator(proxies = [], targetPlatform, context) {
         return;
       }
       p._domain = p.server; // 记下原始域名，供 keepOriginal 使用
+      const manualIps = lookupManualIps(manualIpMap, p.server);
+      if (CONFIG.noDoh) {
+        if (manualIps && manualIps.length) {
+          p._resolved_ips = [{ name: '手动', result: manualIps.slice() }];
+          resolvedNow.add(p);
+        }
+        return;
+      }
       p._resolved_ips = await Promise.all(
         CONFIG.edns.map(({ ip, name }) => resolve(p.server, { ip, name }))
       );
-      const manualIps = lookupManualIps(manualIpMap, p.server);
       if (manualIps && manualIps.length) {
         p._resolved_ips.push({ name: '手动', result: manualIps.slice() });
       }

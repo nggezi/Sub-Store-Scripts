@@ -386,6 +386,50 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     check('入口版: 两个不同 IP 裂变为两条', out.length === 2, 'len=' + out.length);
   }
   {
+    // nodoh=true：完全跳过 DoH，只使用 ip 参数提供的手动 IP。
+    let dohCalls = 0;
+    const utils = makeProxyUtils({
+      doh: async () => {
+        dohCalls++;
+        return { answers: [{ type: 'A', data: '8.8.8.8' }, { type: 'A', data: '8.8.4.4' }] };
+      },
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'Google', type: 'vless', server: 'google.com', port: 443 }],
+      args: { ip: 'google.com:1.1.1.1', nodoh: true },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Example","country":"美国","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: nodoh=true 不调用 DoH', dohCalls === 0, 'dohCalls=' + dohCalls);
+    check('入口版: nodoh=true 只输出手动 IP', out.length === 1 && out[0].server === '1.1.1.1', JSON.stringify(out.map((node) => node.server)));
+  }
+  {
+    // nodoh=true 且没有手动映射时保留原域名节点，不降级去查 DoH。
+    let dohCalls = 0;
+    const utils = makeProxyUtils({ doh: async () => { dohCalls++; throw new Error('should not call DoH'); } });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'NoManual', type: 'vless', server: 'no-map.example', port: 443 }],
+      args: { nodoh: true },
+      utils,
+      substore: { info: () => {} },
+      cache: new Map(),
+    });
+    check('入口版: nodoh=true 无手动映射保留原名', dohCalls === 0 && out.length === 1 && out[0].server === 'no-map.example' && out[0].name === 'NoManual', JSON.stringify(out));
+  }
+  {
+    // nodoh=false 或未设置时保持公开 DoH 与手动 IP 合并。
+    const utils = makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '8.8.8.8' }, { type: 'A', data: '8.8.4.4' }] }) });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'Google', type: 'vless', server: 'google.com', port: 443 }],
+      args: { ip: 'google.com:1.1.1.1', nodoh: false },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Example","country":"美国","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: nodoh=false 保持公开和手动合并', out.length === 3 && out.some((node) => node.server === '1.1.1.1'), JSON.stringify(out.map((node) => node.server)));
+  }
+  {
     // ip 参数命中域名时，手动确认的 IP 与公开解析结果合并成节点。
     const utils = makeProxyUtils({
       doh: async () => ({ answers: [

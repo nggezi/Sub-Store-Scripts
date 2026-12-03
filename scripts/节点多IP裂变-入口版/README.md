@@ -31,6 +31,7 @@
 | `edns` | 三网各 3 个 | ECS 线路列表，`name` 为线路标签，`ip` 为对应运营商/地区客户端 IP |
 | `seq` | `false` | 命名是否带序号 |
 | `keepOriginal` | `false` | 是否额外保留一条原始域名节点 |
+| `noDoh` | `false` | 跳过 DoH，只使用手动 IP；运行时参数 key 为 `nodoh` |
 | `manualIps` | 空 | 手动补充 IP；运行时参数 key 为 `ip` |
 | `resolveLimit` | `3` | 全局同时进行的 DoH 请求数 |
 | `geoipLimit` | `3` | 批量查询失败后的逐项补查并发 |
@@ -39,7 +40,7 @@
 
 ## 参数
 
-在「脚本操作」的参数中填写 **键 / 值**，可运行时覆盖：`edns` / `dohs` / `doh` / `ip` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs`。其中 `doh`/`dohs` 的值可直接粘一段 `nameserver:` 文本，脚本会自动抽取 DoH 地址（见下方「自定义 DoH」）。
+在「脚本操作」的参数中填写 **键 / 值**，可运行时覆盖：`edns` / `dohs` / `doh` / `ip` / `nodoh` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs`。其中 `doh`/`dohs` 的值可直接粘一段 `nameserver:` 文本，脚本会自动抽取 DoH 地址（见下方「自定义 DoH」）。
 
 - 键 `edns`：JSON 数组，每个元素含 `name`（线路标签）和 `ip`（ECS 客户端 IP）
 
@@ -68,6 +69,7 @@
 - 键 `dohs`：JSON 数组，DoH 服务器列表（优先），如 `["https://doh.pub/dns-query","https://dns.alidns.com/dns-query"]`
 - 键 `doh`：单个 DoH 服务器地址（兼容旧写法，会转成单元素 `dohs`），如 `https://223.6.6.6/dns-query`
 - 键 `ip`：手动确认的入口 IP，格式为 `域名:IP1;IP2`，一行一个域名，支持 `*` 通配符；命中的域名会把公开解析结果和手动 IP 合并、去重后一起裂变
+- 键 `nodoh`：`true` 时完全跳过 DoH，只使用 `ip` 参数中的手动地址；未命中手动映射的域名保持原节点。默认 `false`
 - 键 `seq`：命名是否带序号，默认关闭（`false`）
 - 键 `resolveLimit` / `geoipLimit`：正整数，分别限制 DoH 总并发和地理查询并发
 - 键 `resolveRetries` / `resolveBackoffMaxMs`：正整数；`resolveBackoffAfter` / `resolveBackoffMs` 可为 `0`（关闭退避）
@@ -99,6 +101,20 @@ example.com:3.3.3.3;4.4.4.4
 - 非法 IP 会跳过；某个域名的一个坏 IP 不影响其他项
 - 例如公开解析得到 `8.8.8.8`、`8.8.4.4`，参数写 `google.com:1.1.1.1;2.2.2.2`，最终会生成四个节点
 - 需要同时避免同名时，配合 `seq=true`
+
+### 只使用手动 IP
+
+设置 `nodoh=true` 后不会调用任何 DoH。例如：
+
+```text
+ip: google.com:1.1.1.1
+nodoh: true
+```
+
+- 默认 `nodoh=false`：公开解析出 `8.8.8.8`、`8.8.4.4`，加手动 `1.1.1.1`，共三个节点
+- `nodoh=true`：跳过公开解析，只生成手动 `1.1.1.1` 一个节点
+- `nodoh=true` 但某个域名不在 `ip` 参数里：保留原域名节点，不会回退查询 DoH
+- server 本身是 IP 的节点仍按原逻辑查询归属并改名，不受 `nodoh` 影响
 
 ### 自定义 DoH（支持直接粘 `nameserver` 文本）
 
