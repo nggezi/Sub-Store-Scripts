@@ -506,9 +506,8 @@ async function operator(proxies = [], targetPlatform, context) {
       resolvedNow.add(p);
     });
 
-    // 2. 汇总全局唯一 IP，并记录每个 IP 命中了哪些 EDNS 线路（解析失败时的兜底命名用）。
+    // 2. 汇总全局唯一 IP，供批量归属地查询。
     //    server 本身是 IP 的节点也把其 IP 纳入，供步骤 3 查归属。
-    const ipLines = new Map();
     const allIps = new Set();
     nodes.forEach((p = {}) => {
       if (ipLiteralNow.has(p)) {
@@ -518,12 +517,9 @@ async function operator(proxies = [], targetPlatform, context) {
       if (!resolvedNow.has(p)) return; // 只看本次真正解析过的节点
       const ips = p._resolved_ips;
       if (!Array.isArray(ips)) return;
-      ips.forEach(({ name, result }) => {
+      ips.forEach(({ result }) => {
         (result || []).forEach((ip) => {
           allIps.add(ip);
-          if (!ipLines.has(ip)) ipLines.set(ip, []);
-          const arr = ipLines.get(ip);
-          if (!arr.includes(name)) arr.push(name);
         });
       });
     });
@@ -554,16 +550,20 @@ async function operator(proxies = [], targetPlatform, context) {
         // 收集本节点的唯一 IP（保持首次出现顺序）
         const seen = new Set();
         const nodeIps = [];
-        ips.forEach(({ result }) => {
+        const nodeLines = new Map();
+        ips.forEach(({ name, result }) => {
           (result || []).forEach((ip) => {
             if (!seen.has(ip)) { seen.add(ip); nodeIps.push(ip); }
+            if (!nodeLines.has(ip)) nodeLines.set(ip, []);
+            const lines = nodeLines.get(ip);
+            if (!lines.includes(name)) lines.push(name);
           });
         });
         // 没有任何有效 IP：原样保留（剥内部字段）
         if (nodeIps.length === 0) { pushOutput(base(p)); return; }
         nodeIps.forEach((ip, i) => {
           const geo = geoMap.get(ip) || {};
-          const prefix = buildPrefix(ip, geo, ipLines.get(ip));
+          const prefix = buildPrefix(ip, geo, nodeLines.get(ip));
           // 复制原节点，仅替换 server 与 name，其余字段（端口/uuid/协议等）保持不变。
           const newName = CONFIG.seq ? `${prefix} ${i + 1} - ${p.name}` : `${prefix} - ${p.name}`;
           pushOutput({ ...base(p), name: newName, server: ip });

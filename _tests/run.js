@@ -585,6 +585,29 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     });
     check('入口版: 全失败退避受上限约束', Date.now() - started < 500, 'elapsed=' + (Date.now() - started));
   }
+  {
+    // 同一 IP 从不同节点的不同线路出现时，GeoIP 失败后的兜底线路不能串到别的节点。
+    const utils = makeProxyUtils({
+      doh: async (o) => ({
+        answers: (o.domain === 'a.example' && o.edns === '111.47.229.151') || (o.domain === 'b.example' && o.edns === '119.36.124.169')
+          ? [{ type: 'A', data: '5.5.5.5' }] : [],
+      }),
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [
+        { name: 'A', type: 'vless', server: 'a.example', port: 443 },
+        { name: 'B', type: 'vless', server: 'b.example', port: 443 },
+      ],
+      args: { edns: [
+        { name: '移动', ip: '111.47.229.151' },
+        { name: '联通', ip: '119.36.124.169' },
+      ] },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"fail"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: 不同节点的线路兜底互不污染', out[0].name === '移动 - A' && out[1].name === '联通 - B', JSON.stringify(out.map((node) => node.name)));
+  }
 
   // ---------------- mihomo 域名替换 ----------------
   {
