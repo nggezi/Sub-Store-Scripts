@@ -608,6 +608,42 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     });
     check('入口版: 不同节点的线路兜底互不污染', out[0].name === '移动 - A' && out[1].name === '联通 - B', JSON.stringify(out.map((node) => node.name)));
   }
+  {
+    // Node 环境优先批量查询 GeoIP，减少免费接口的请求次数。
+    let batchCalls = 0;
+    const utils = makeProxyUtils({
+      doh: async (o) => ({ answers: [{ type: 'A', data: o.domain === 'a.example' ? '8.8.8.8' : '9.9.9.9' }] }),
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [
+        { name: 'A', type: 'vless', server: 'a.example', port: 443 },
+        { name: 'B', type: 'vless', server: 'b.example', port: 443 },
+      ],
+      args: {},
+      utils,
+      substore: {
+        info: () => {},
+        http: {
+          get: async () => { throw new Error('should use batch'); },
+          post: async ({ body }) => {
+            batchCalls++;
+            const queries = JSON.parse(body).map((item) => item.query);
+            return {
+              body: JSON.stringify(queries.map((ip) => ({
+                query: ip,
+                status: 'success',
+                isp: 'Example',
+                country: '美国',
+                countryCode: 'US',
+              }))),
+            };
+          },
+        },
+      },
+      cache: new Map(),
+    });
+    check('入口版: GeoIP 使用批量接口', batchCalls === 1 && out.length === 2, 'batchCalls=' + batchCalls + ' out=' + out.length);
+  }
 
   // ---------------- mihomo 域名替换 ----------------
   {

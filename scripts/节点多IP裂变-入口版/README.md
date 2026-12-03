@@ -34,7 +34,7 @@
 | `keepOriginal` | `false` | 是否额外保留一条原始域名节点 |
 | `manualIps` | 空 | 手动补充 IP；运行时参数 key 为 `ip` |
 | `resolveLimit` | `3` | 全局同时进行的 DoH 请求数 |
-| `geoipLimit` | `3` | 地理定位并发 |
+| `geoipLimit` | `3` | 批量查询失败后的逐项补查并发 |
 | `companyMap` | 腾讯/阿里/华为/火山/鹏博士… | BGP/云厂商识别表，优先匹配 `org` / `as` / `asname` |
 | `ispMap` | 电信/移动/联通… | 普通承载网运营商映射表 |
 
@@ -135,7 +135,7 @@ nameserver:
 ## 注意事项
 
 - 只对**域名**节点裂变；`server` 本身是 IP 的节点不裂变，但会查归属后改名（查不到则保留原名）。
-- 地理定位用 ip-api.com（免费，有速率限制），已用 `scriptResourceCache` 按 IP 缓存结果（缓存 key 带版本号 `geo:v3:`，且会校验旧格式脏缓存、自动重查）。
+- 地理定位用 ip-api.com（免费，有速率限制）。Node 版优先每批最多 100 个 IP 调 `/batch`，批量失败或缺项时按 `geoipLimit` 逐项补查；结果按 IP 缓存（key 带版本号 `geo:v3:`）。
 - ip-api 用 `lang=zh-CN`，查询 `isp` / `org` / `as` / `asname`。国内 IP（`CN`）先按公司表识别 BGP/云厂商，再按承载网识别电信/移动/联通；海外或国内未命中时显示国家/地区名；地理定位完全失败才回退到 EDNS 线路名。
 - 解析用「多 DoH 源轮询 + 失败换源重试 + 连续失败线性退避」，缓解单源被限速；解析结果按「域名+类型+ECS 线路+当前 DoH 源集合」缓存（key 带版本号 `doh:v3:`），切换 `doh`/`dohs` 会重新解析。
 - 输入节点不会被原地修改；异常路径也会剥离 `_domain` / `_resolved_ips`，不会把内部字段带进订阅。

@@ -412,25 +412,63 @@ async function operator(proxies = [], targetPlatform, context) {
     }
   };
 
-  // 通用 JSON 请求：兼容 $substore.http.get 与 $httpClient.get 两种 Sub-Store HTTP API。
+  // 统一解析各种 Sub-Store HTTP 客户端返回结构。
+  const parseHttpJson = (res) => {
+    if (!res) return null;
+    const value = res.body !== undefined ? res.body : res.data;
+    if (typeof value === 'string') {
+      try { return JSON.parse(value); } catch (e) { return null; }
+    }
+    return value === undefined ? null : value;
+  };
+
+  // 通用 JSON GET：兼容 $substore.http.get 与 $httpClient.get。
   const fetchJson = async (url) => {
     try {
       if (typeof $substore !== 'undefined' && $substore && $substore.http && $substore.http.get) {
         const res = await $substore.http.get({ url, timeout: 6000 });
-        if (res) {
-          if (typeof res.body === 'string') return JSON.parse(res.body);
-          if (res.body !== undefined) return res.body;
-          if (res.data !== undefined) return res.data;
-        }
+        const data = parseHttpJson(res);
+        if (data !== null) return data;
       }
     } catch (e) {}
     try {
       if (typeof $httpClient !== 'undefined' && $httpClient && $httpClient.get) {
         const res = await $httpClient.get(url, { timeout: 6000 });
-        if (res) {
-          if (res.data !== undefined) return res.data;
-          if (typeof res.body === 'string') return JSON.parse(res.body);
-        }
+        const data = parseHttpJson(res);
+        if (data !== null) return data;
+      }
+    } catch (e) {}
+    return null;
+  };
+
+  const GEO_FIELDS = 'status,message,isp,org,as,asname,country,countryCode';
+  const GEO_BATCH_SIZE = 100;
+
+  // 批量 GeoIP：Node 版每批最多 100 个 IP，避免逐项查询打满免费额度。
+  const fetchGeoBatch = async (ips) => {
+    const url = `http://ip-api.com/batch?lang=zh-CN&fields=${GEO_FIELDS}`;
+    const body = JSON.stringify(ips.map((ip) => ({ query: ip })));
+    try {
+      if (typeof $substore !== 'undefined' && $substore && $substore.http && $substore.http.post) {
+        const res = await $substore.http.post({
+          url,
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          timeout: 10000,
+        });
+        const data = parseHttpJson(res);
+        if (Array.isArray(data)) return data;
+      }
+    } catch (e) {}
+    try {
+      if (typeof $httpClient !== 'undefined' && $httpClient && $httpClient.post) {
+        const res = await $httpClient.post(url, {
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          timeout: 10000,
+        });
+        const data = parseHttpJson(res);
+        if (Array.isArray(data)) return data;
       }
     } catch (e) {}
     return null;
@@ -443,6 +481,23 @@ async function operator(proxies = [], targetPlatform, context) {
   // 缓存 key 带版本号（GEO_CACHE_VER）：旧版脚本写入的 geo 缓存（如只有 operator 字段的
   // 空壳）与新版结构不兼容，升版即可整体作废旧缓存，避免「旧坏缓存永远生效」。
   const GEO_CACHE_VER = 'geo:v3:';
+  const cacheGeo = (ip, data) => {
+    const key = GEO_CACHE_VER + ip;
+    let operator = '';
+    let country = '';
+    let countryCode = '';
+    let ok = false;
+    if (data && data.status === 'success') {
+      operator = pickGeoOperator(data);
+      country = data.country || '';
+      countryCode = (data.countryCode || '').toUpperCase();
+      ok = true;
+    }
+    const geo = { operator, country, countryCode };
+    log(`geoip ${ip} => operator=${operator || '?'}, country=${country || '?'}(${countryCode || '?'})`);
+    if (ok && countryCode) cacheSet(key, geo);
+    return geo;
+  };
   const geoip = async (ip) => {
     const key = GEO_CACHE_VER + ip;
     const cached = cacheGet(key);
@@ -450,24 +505,37 @@ async function operator(proxies = [], targetPlatform, context) {
     // 注意空串 countryCode 也算无效：否则 ip-api 偶发返回 success 但国家为空时，
     // 会把空壳写进缓存并被永久命中，命名退化成线路名。
     if (cached && cached.countryCode) return cached;
-    let operator = '';
-    let country = '';
-    let countryCode = '';
-    let ok = false;
+    let data = null;
     try {
-      const data = await fetchJson(`http://ip-api.com/json/${ip}?lang=zh-CN&fields=status,message,isp,org,as,asname,country,countryCode`);
-      if (data && data.status === 'success') {
-        operator = pickGeoOperator(data);
-        country = data.country || '';
-        countryCode = (data.countryCode || '').toUpperCase();
-        ok = true;
-      }
+      data = await fetchJson(`http://ip-api.com/json/${ip}?lang=zh-CN&fields=${GEO_FIELDS}`);
     } catch (e) {}
-    log(`geoip ${ip} => operator=${operator || '?'}, country=${country || '?'}(${countryCode || '?'})`);
-    const geo = { operator, country, countryCode };
-    // 只有查到了国家/地区（countryCode 非空，能用于命名）才写缓存；否则下次重试。
-    if (ok && countryCode) cacheSet(key, geo);
-    return geo;
+    return cacheGeo(ip, data);
+  };
+
+  const geoipBatch = async (ips) => {
+    const result = new Map();
+    const missing = [];
+    for (const ip of ips) {
+      const cached = cacheGet(GEO_CACHE_VER + ip);
+      if (cached && cached.countryCode) result.set(ip, cached);
+      else missing.push(ip);
+    }
+
+    for (let start = 0; start < missing.length; start += GEO_BATCH_SIZE) {
+      const chunk = missing.slice(start, start + GEO_BATCH_SIZE);
+      const rows = await fetchGeoBatch(chunk);
+      if (!Array.isArray(rows)) continue;
+      chunk.forEach((ip, index) => {
+        const geo = cacheGeo(ip, rows[index] || {});
+        if (geo.countryCode) result.set(ip, geo);
+      });
+    }
+
+    const unresolved = missing.filter((ip) => !result.has(ip));
+    await mapLimit(unresolved, CONFIG.geoipLimit, async (ip) => {
+      result.set(ip, await geoip(ip));
+    });
+    return result;
   };
 
   try {
@@ -525,11 +593,8 @@ async function operator(proxies = [], targetPlatform, context) {
     });
     log(`resolved unique ips=${allIps.size}`);
 
-    // 3. 逐个唯一 IP 查归属地（按 geoipLimit 并发）。
-    const geoMap = new Map();
-    await mapLimit([...allIps], CONFIG.geoipLimit, async (ip) => {
-      geoMap.set(ip, await geoip(ip));
-    });
+    // 3. Node 版批量查归属地；缺项或批量不可用时按 geoipLimit 单查补齐。
+    const geoMap = await geoipBatch([...allIps]);
 
     // 4. 裂变命名：每个节点的每个唯一 IP 生成一条新节点。
     const list = [];
