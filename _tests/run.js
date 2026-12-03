@@ -93,6 +93,7 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     const utils = makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '27.44.143.211' }] }) });
     const dirtyCache = new Map();
     dirtyCache.set('geo:27.44.143.211', { operator: '' }); // 旧格式脏缓存
+    dirtyCache.set('geo:v2:27.44.143.211', { operator: '', country: '', countryCode: '' });
     const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
       proxies: [{ name: '香港 A01', type: 'vless', server: 'hk01.alilago.org', port: 443 }],
       args: {},
@@ -102,7 +103,7 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     });
     const n = out[0];
     check('入口版: 旧格式脏geo缓存不被复用(仍按真实查询命名)', n && /^香港27/.test(n.name), n && n.name);
-    check('入口版: 新版geo缓存key带版本前缀', [...dirtyCache.keys()].some((k) => k === 'geo:v2:27.44.143.211'), [...dirtyCache.keys()].join(','));
+    check('入口版: 新版geo缓存key带v3前缀', [...dirtyCache.keys()].some((k) => k === 'geo:v3:27.44.143.211'), [...dirtyCache.keys()].join(','));
   }
 
   {
@@ -116,6 +117,45 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
       cache: new Map(),
     });
     check('入口版: 国内命中运营商 -> 联通119', out[0] && out[0].name === '联通119 - X', out[0] && out[0].name);
+  }
+  {
+    // BGP/云厂商 IP：org/as 比承载线路更能说明实际公司，必须优先于 isp 里的运营商名。
+    const ipToDomain = {
+      '116.63.90.186': 'huawei.example',
+      '119.29.29.29': 'tencent.example',
+      '180.184.1.1': 'volcano.example',
+      '58.60.0.1': 'peng.example',
+      '202.96.128.86': 'telecom.example',
+    };
+    const domainToIp = Object.fromEntries(Object.entries(ipToDomain).map(([ip, domain]) => [domain, ip]));
+    const geoData = {
+      '116.63.90.186': { isp: 'China Unicom Guangdong IP network', org: 'Huawei Cloud Service', as: 'AS136958 China Unicom Guangdong IP network', asname: 'UNICOM-GuangZhou-IDC' },
+      '119.29.29.29': { isp: 'China Unicom', org: 'Shenzhen Tencent Computer Systems Company Limited', as: 'AS45090 Shenzhen Tencent Computer Systems Company Limited', asname: 'TENCENT-NET-AP' },
+      '180.184.1.1': { isp: 'China Mobile', org: 'Beijing Volcano Engine Technology Co., Ltd.', as: 'AS138699 Beijing Volcano Engine Technology Co., Ltd.', asname: 'VOLCENGINE' },
+      '58.60.0.1': { isp: 'China Unicom', org: 'Dr. Peng Telecom & Media Group', as: 'AS17964 Dr. Peng Telecom & Media Group', asname: 'DRPENG' },
+      '202.96.128.86': { isp: 'China Telecom', org: 'CHINANET Guangdong province network', as: 'AS4134 CHINANET-BACKBONE', asname: 'CHINANET-BACKBONE' },
+    };
+    const utils = makeProxyUtils({ doh: async (o) => ({ answers: [{ type: 'A', data: domainToIp[o.domain] }] }) });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: Object.values(ipToDomain).map((server, index) => ({ name: 'X' + index, type: 'vless', server, port: 443 })),
+      args: {},
+      utils,
+      substore: {
+        info: () => {},
+        http: {
+          get: async ({ url }) => {
+            const ip = String(url).split('/').pop().split('?')[0];
+            return { body: JSON.stringify({ status: 'success', country: '中国', countryCode: 'CN', ...geoData[ip] }) };
+          },
+        },
+      },
+      cache: new Map(),
+    });
+    check('入口版: BGP 华为按公司命名', out[0] && out[0].name === '华为116 - X0', out[0] && out[0].name);
+    check('入口版: BGP 腾讯按公司命名', out[1] && out[1].name === '腾讯119 - X1', out[1] && out[1].name);
+    check('入口版: BGP 火山按公司命名', out[2] && out[2].name === '火山180 - X2', out[2] && out[2].name);
+    check('入口版: BGP 鹏博士按公司命名', out[3] && out[3].name === '鹏博士58 - X3', out[3] && out[3].name);
+    check('入口版: 单线电信仍按运营商命名', out[4] && out[4].name === '电信202 - X4', out[4] && out[4].name);
   }
 
   {
@@ -250,7 +290,7 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
       cache,
     });
     const dohTtl = writes.find((w) => w.key.startsWith('doh:v2:'));
-    const geoTtl = writes.find((w) => w.key.startsWith('geo:v2:'));
+    const geoTtl = writes.find((w) => w.key.startsWith('geo:v3:'));
     check('入口版: DNS 缓存沿用默认 TTL', !!dohTtl && dohTtl.ttl === undefined, JSON.stringify(dohTtl));
     check('入口版: GeoIP 缓存沿用默认 TTL', !!geoTtl && geoTtl.ttl === undefined, JSON.stringify(geoTtl));
   }

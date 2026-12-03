@@ -7,8 +7,9 @@
  *
  * 命名规则：
  *   使用 IP 真实归属命名：
- *   国内 →「运营商+IP首段」（如「电信119 - 原名」），
+ *   国内 →「公司/运营商+IP首段」（如「华为116」「电信119 - 原名」），
  *   海外 →「国家/地区+IP首段」（如「新加坡119 - 原名」）。
+ *   ip-api 的 org/as/asname 命中公司时优先按公司命名；否则按电信/移动/联通等承载网命名。
  *
  * 流程：
  *   1) 遍历节点，对域名节点发起 DoH 解析（每个 EDNS 线路一条），拿到各自的 IP；
@@ -93,16 +94,31 @@ async function operator(proxies = [], targetPlatform, context) {
     resolveLimit: 3,
     geoipLimit: 3,
 
-    // 运营商英文 → 中文 映射。ip-api 的 isp 字段是英文，这里转成中文用于命名。
-    // 顺序有意义：越具体/越靠前越优先匹配。
-    ispMap: [
+    // BGP/云厂商识别：优先匹配 ip-api 的 org / as / asname。
+    // 例如 116.63.90.186 的 isp 是 Unicom，但 org 是 Huawei Cloud，应命名为「华为116」。
+    companyMap: [
       [/tencent|腾讯/i, '腾讯'],
-      [/alibaba|aliyun|阿里/i, '阿里'],
+      [/alibaba|aliyun|阿里云|阿里/i, '阿里'],
       [/huawei|华为/i, '华为'],
+      [/volcano|volcengine|bytedance|字节跳动|火山/i, '火山'],
+      [/dr\.?peng|鹏博士/i, '鹏博士'],
+      [/baidu|百度/i, '百度'],
+      [/kingsoft|金山云/i, '金山'],
+      [/ucloud|优刻得/i, 'UCloud'],
+      [/sinnet|光环新网/i, '光环新网'],
+      [/vnet|世纪互联/i, '世纪互联'],
+      [/gds|万国数据/i, '万国数据'],
+      [/qingcloud|青云/i, '青云'],
+      [/china mobile cloud|移动云/i, '移动云'],
+      [/ctyun|天翼云/i, '天翼云'],
+      [/unicom cloud|联通云/i, '联通云'],
+    ],
+
+    // 普通单线/承载网 → 运营商中文名。公司映射未命中时才使用。
+    ispMap: [
       [/telecom|chinanet|电信/i, '电信'],
       [/mobile|移动/i, '移动'],
       [/unicom|cnc|联通/i, '联通'],
-      [/dr\.?peng|鹏博士/i, '鹏博士'],
       [/cernet|教育/i, '教育网'],
       [/broadcast|广电/i, '广电'],
     ],
@@ -197,11 +213,17 @@ async function operator(proxies = [], targetPlatform, context) {
 
   const manualIpMap = parseManualIpMap(CONFIG.manualIps, ProxyUtils);
 
-  // 按 ispMap 把英文 ISP 转中文；未命中返回空串（外层会走兜底命名）。
-  const mapIsp = (isp) => {
-    if (!isp) return '';
-    for (const [re, name] of CONFIG.ispMap) { if (re.test(isp)) return name; }
+  // 按映射表匹配文本；未命中返回空串（外层会走兜底命名）。
+  const matchName = (text, map) => {
+    if (!text) return '';
+    for (const [re, name] of map) { if (re.test(text)) return name; }
     return '';
+  };
+
+  // 公司（BGP/云厂商）优先，普通承载网再回退到运营商。
+  const pickGeoOperator = (data) => {
+    const text = [data.isp, data.org, data.as, data.asname].filter(Boolean).join(' ');
+    return matchName(text, CONFIG.companyMap) || matchName(text, CONFIG.ispMap);
   };
 
   // 取 IP 第一段：IPv4 取第一段数字（119.36.x.x → 119），IPv6 取第一组。
@@ -380,11 +402,11 @@ async function operator(proxies = [], targetPlatform, context) {
 
   // IP 地理定位：用 ip-api.com 取运营商 + 国家（返回 { operator, country, countryCode }）。
   // 只缓存成功结果（失败不缓存，避免一次网络抖动把该 IP 永久钉死在空结果上）。
-  //   operator：命中 ispMap 的国内运营商中文名（海外/未命中为空）；
+  //   operator：命中 companyMap / ispMap 的国内公司或运营商中文名（海外/未命中为空）；
   //   country/countryCode：国家中文名 + 二字母码（lang=zh-CN，如 新加坡/SG、美国/US）。
   // 缓存 key 带版本号（GEO_CACHE_VER）：旧版脚本写入的 geo 缓存（如只有 operator 字段的
   // 空壳）与新版结构不兼容，升版即可整体作废旧缓存，避免「旧坏缓存永远生效」。
-  const GEO_CACHE_VER = 'geo:v2:';
+  const GEO_CACHE_VER = 'geo:v3:';
   const geoip = async (ip) => {
     const key = GEO_CACHE_VER + ip;
     const cached = cacheGet(key);
@@ -397,9 +419,9 @@ async function operator(proxies = [], targetPlatform, context) {
     let countryCode = '';
     let ok = false;
     try {
-      const data = await fetchJson(`http://ip-api.com/json/${ip}?lang=zh-CN&fields=status,message,isp,country,countryCode`);
+      const data = await fetchJson(`http://ip-api.com/json/${ip}?lang=zh-CN&fields=status,message,isp,org,as,asname,country,countryCode`);
       if (data && data.status === 'success') {
-        operator = mapIsp(data.isp || '');
+        operator = pickGeoOperator(data);
         country = data.country || '';
         countryCode = (data.countryCode || '').toUpperCase();
         ok = true;
