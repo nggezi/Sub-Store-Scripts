@@ -708,6 +708,21 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     });
     check('mihomo: 命中替换不原地改输入', input[0].server === 'example.com' && out[0].server === 'node1.example.net' && out[0] !== input[0], 'in=' + input[0].server + ' out=' + out[0].server);
   }
+  {
+    // 对象形式的 JSON 多键映射不能只应用第一个键。
+    const utils = makeProxyUtils();
+    const out = await runScript('scripts/mihomo节点域名替换/script.js', {
+      proxies: [
+        { name: 'a', server: 'a.example', port: 1 },
+        { name: 'b', server: 'b.example', port: 2 },
+      ],
+      args: '{"a.example":"x.example","b.example":"y.example"}',
+      utils,
+      substore: {},
+      cache: new Map(),
+    });
+    check('mihomo: JSON 多键映射全部生效', out[0].server === 'x.example' && out[1].server === 'y.example', JSON.stringify(out));
+  }
 
   // ---------------- 入口落地检测: smoke + 关键逻辑回归 ----------------
   {

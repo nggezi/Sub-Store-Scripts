@@ -28,6 +28,7 @@ hosts:
 - 精确匹配节点 `server` 与映射的 key。
 - 未命中的节点不做修改。
 - 自动忽略空行、`#` 注释、`hosts:` 头、缩进与首尾引号。
+- 也支持 JSON 对象；多键对象会全部展开，例如 `{"a.example":"x.example","b.example":"y.example"}`。
 
 ## 脚本
 

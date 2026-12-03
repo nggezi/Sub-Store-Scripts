@@ -37,10 +37,17 @@ async function operator(proxies, targetPlatform, context) {
 
 // 从各种形式的入参里取出 hosts 文本。
 function extractHostsText(arg) {
+  if (Array.isArray(arg)) {
+    return arg.map((item) => extractHostsText(item)).filter(Boolean).join('\n');
+  }
   if (arg && typeof arg === 'object') {
-    // 优先取 hosts 字段，否则取第一个值
-    const v = arg.hosts != null ? arg.hosts : Object.values(arg)[0];
-    return v == null ? '' : String(v);
+    // hosts 字段是文本时直接使用；对象形式则展开全部映射。
+    if (typeof arg.hosts === 'string') return arg.hosts;
+    const source = arg.hosts && typeof arg.hosts === 'object' ? arg.hosts : arg;
+    return Object.entries(source)
+      .filter(([key, value]) => key !== 'hosts' && value != null && typeof value !== 'object')
+      .map(([key, value]) => `${key}: ${String(value)}`)
+      .join('\n');
   }
   let s = String(arg || '').trim();
   // 字符串形式的 JSON：{...} 或 "..."，尝试解析后递归取文本
