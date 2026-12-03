@@ -22,8 +22,9 @@
  *   dohs           JSON 数组。DoH 服务器列表，例如：
  *                  ["https://doh.pub/dns-query","https://dns.alidns.com/dns-query"]
  *   doh            字符串。单个 DoH 地址，也支持直接粘贴 nameserver: YAML 文本。
- *   ip             字符串。手动补充未公开的入口 IP，一行一个域名，多个 IP 用分号分隔：
+ *   ip             字符串。手动补充未公开的入口 IP，一行一个域名，支持 * 通配符，多个 IP 用分号分隔：
  *                    google.com:1.1.1.1;2.2.2.2
+ *                    *.google.com:3.3.3.3
  *                    example.com:3.3.3.3;4.4.4.4
  *                  命中的域名会把公开解析结果和手动 IP 合并、去重后一起裂变。
  *   seq            true / false。节点名称是否追加序号，默认 false。
@@ -441,7 +442,7 @@ async function operator(proxies = [], targetPlatform, context) {
       p && typeof p === 'object' ? { ...p } : p
     ));
 
-    log(`operator start, proxies=${(proxies || []).length}, edns lines=${CONFIG.edns.length}, dohs=${(CONFIG.dohs || []).length}, manual domains=${manualIpMap.size}, retries=${CONFIG.resolveRetries}`);
+    log(`operator start, proxies=${(proxies || []).length}, edns lines=${CONFIG.edns.length}, dohs=${(CONFIG.dohs || []).length}, manual domains=${manualIpMap.exact.size + manualIpMap.patterns.length}, retries=${CONFIG.resolveRetries}`);
 
     // 本次运行真正解析过的节点集合：只有它们才允许走裂变分支。
     // 不能只看 p._resolved_ips 是否存在——上游脚本（或历史残留）可能把该字段
@@ -463,7 +464,7 @@ async function operator(proxies = [], targetPlatform, context) {
       p._resolved_ips = await Promise.all(
         CONFIG.edns.map(({ ip, name }) => resolve(p.server, { ip, name }))
       );
-      const manualIps = manualIpMap.get(normalizeDomain(p.server));
+      const manualIps = lookupManualIps(manualIpMap, p.server);
       if (manualIps && manualIps.length) {
         p._resolved_ips.push({ name: '手动', result: manualIps.slice() });
       }
@@ -588,13 +589,28 @@ function normalizeDomain(value) {
 
 // 解析手动补充 IP。支持文本：
 //   google.com:1.1.1.1;2.2.2.2
-//   example.com:3.3.3.3;4.4.4.4
+//   *.google.com:3.3.3.3
 // 也兼容 JSON 对象和对象形式的 $arguments.ip。
 function parseManualIpMap(value, ProxyUtils) {
-  const result = new Map();
+  const result = { exact: new Map(), patterns: [] };
+  const patternMap = new Map();
   const add = (domain, rawIps) => {
     const key = normalizeDomain(domain);
     if (!key) return;
+    let list;
+    if (key.includes('*')) {
+      let pattern = patternMap.get(key);
+      if (!pattern) {
+        const regex = new RegExp('^' + key.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i');
+        pattern = { domain: key, regex, score: key.replace(/\*/g, '').length, ips: [] };
+        patternMap.set(key, pattern);
+        result.patterns.push(pattern);
+      }
+      list = pattern.ips;
+    } else {
+      if (!result.exact.has(key)) result.exact.set(key, []);
+      list = result.exact.get(key);
+    }
     const values = Array.isArray(rawIps) ? rawIps : String(rawIps == null ? '' : rawIps).split(/[;,\s]+/);
     for (const raw of values) {
       const ip = String(raw == null ? '' : raw).trim().replace(/^["']|["']$/g, '');
@@ -602,8 +618,6 @@ function parseManualIpMap(value, ProxyUtils) {
       let valid = false;
       try { valid = typeof ProxyUtils.isIP === 'function' && ProxyUtils.isIP(ip); } catch (e) {}
       if (!valid) continue;
-      if (!result.has(key)) result.set(key, []);
-      const list = result.get(key);
       if (!list.includes(ip)) list.push(ip);
     }
   };
@@ -627,11 +641,33 @@ function parseManualIpMap(value, ProxyUtils) {
   for (const originalLine of lines) {
     const line = String(originalLine == null ? '' : originalLine).trim();
     if (!line || line.startsWith('#') || line.startsWith('//')) continue;
-    const match = line.match(/^(?:[-*]\s*)?["']?([^"':]+?)["']?\s*:\s*(.+)$/);
+    const match = line.match(/^(?:[-*]\s+)?["']?([^"':]+?)["']?\s*:\s*(.+)$/);
     if (!match) continue;
     add(match[1], match[2]);
   }
   return result;
+}
+
+// 精确域名优先；否则选择最具体的通配规则，同精度规则合并。
+function lookupManualIps(index, domain) {
+  const key = normalizeDomain(domain);
+  if (!key) return [];
+  const exact = index.exact.get(key);
+  if (exact && exact.length) return exact;
+
+  let bestScore = -1;
+  const best = [];
+  for (const pattern of index.patterns) {
+    if (!pattern.regex.test(key)) continue;
+    if (pattern.score > bestScore) {
+      bestScore = pattern.score;
+      best.length = 0;
+    }
+    if (pattern.score === bestScore) {
+      for (const ip of pattern.ips) if (!best.includes(ip)) best.push(ip);
+    }
+  }
+  return best;
 }
 
 // 简单并发信号量：限制真正同时在飞的异步任务数量。

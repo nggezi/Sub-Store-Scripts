@@ -397,6 +397,59 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     );
     check('入口版: ip 参数过滤非法地址', out.length === 4, 'len=' + out.length);
   }
+  {
+    // 通配符匹配该域下的多级子域，不误伤同后缀但不是子域的域名。
+    const domains = ['a.google.com', 'b.google.com', 'a.b.google.com', 'google.com', 'notgoogle.com'];
+    const utils = makeProxyUtils({
+      doh: async (o) => ({ answers: [{ type: 'A', data: '9.9.9.' + (domains.indexOf(o.domain) + 1) }] }),
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: domains.map((server, index) => ({ name: 'X' + index, type: 'vless', server, port: 443 })),
+      args: { ip: '*.google.com:1.1.1.1' },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Example","country":"United States","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    const manual = out.filter((node) => node.server === '1.1.1.1');
+    check('入口版: ip 通配符匹配三级子域', manual.length === 3, 'manual=' + manual.length);
+    check(
+      '入口版: ip 通配符只匹配子域',
+      !manual.some((node) => / - X3$/.test(node.name) || / - X4$/.test(node.name)),
+      JSON.stringify(manual.map((node) => node.name))
+    );
+  }
+  {
+    // 精确域名优先于通配符，重叠时只使用精确项。
+    const utils = makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '9.9.9.9' }] }) });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'API', type: 'vless', server: 'api.google.com', port: 443 }],
+      args: { ip: '*.google.com:1.1.1.1\napi.google.com:2.2.2.2' },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Example","country":"United States","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    check(
+      '入口版: ip 精确域名优先于通配符',
+      JSON.stringify(out.map((node) => node.server)) === JSON.stringify(['9.9.9.9', '2.2.2.2']),
+      JSON.stringify(out.map((node) => node.server))
+    );
+  }
+  {
+    // 多个通配符重叠时，使用后缀更具体的那一条。
+    const utils = makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '9.9.9.9' }] }) });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'API', type: 'vless', server: 'x.apis.google.com', port: 443 }],
+      args: { ip: '*.google.com:1.1.1.1\n*.apis.google.com:2.2.2.2' },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Example","country":"United States","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    check(
+      '入口版: ip 通配符使用最具体匹配',
+      JSON.stringify(out.map((node) => node.server)) === JSON.stringify(['9.9.9.9', '2.2.2.2']),
+      JSON.stringify(out.map((node) => node.server))
+    );
+  }
 
   // ---------------- mihomo 域名替换 ----------------
   {
