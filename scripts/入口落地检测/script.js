@@ -76,7 +76,7 @@ async function operator(proxies = [], targetPlatform, context) {
   const retries = args.retries === undefined ? CONFIG.retries : String(args.retries)
   const timeout = args.timeout === undefined ? CONFIG.timeout : String(args.timeout)
   const restoreDomain = args.restore_domain === undefined ? CONFIG.restoreDomain : toBool(args.restore_domain)
-  const filter6 = args.filter6 === undefined ? CONFIG.filter6 : String(args.filter6)
+  const filter6 = resolveFilter6(args.filter6, CONFIG.filter6)
 
   // DNS provider 必须先校验：ResolveDomainOperator 的工厂函数会直接 throw，
   // 而那个 throw 发生在 process 循环里，会把整条链炸掉而不是跳过单步
@@ -89,7 +89,7 @@ async function operator(proxies = [], targetPlatform, context) {
   // 步骤 8 全部筛掉，表现为「订阅变空」。这里先把原因喊出来，免得用户查半天。
   if (internal && rawInternal !== 'auto' && !localGeoip) {
     console.error('[SCOPE] ERROR: 已强制 internal 但本地 GeoIP 库不可用（MMDB 路径未配置或文件缺失），' +
-      '入口检测将全部失败导致输出为空；请配置 SUB_STORE_MMDB_COUNTRY_PATH / SUB_STORE_MMDB_ASN_PATH，或去掉 #internal 改用在线库');
+      '入口检测将被跳过，节点只保留落地信息或原名；请配置 SUB_STORE_MMDB_COUNTRY_PATH / SUB_STORE_MMDB_ASN_PATH，或去掉 #internal 改用在线库');
   }
 
   // 落地检测前先探一下 http-meta：它连不上时 http_meta_geo.js 的 /start 会抛
@@ -176,9 +176,17 @@ async function operator(proxies = [], targetPlatform, context) {
   const raw = context && context.raw !== undefined ? context.raw : undefined
   const opts = typeof $options !== 'undefined' ? $options : undefined
   const run = (steps, list) => ProxyUtils.process(list, steps, targetPlatform, source, opts, raw, {})
+  const safeRun = async (steps, list, phase) => {
+    try {
+      return await run(steps, list)
+    } catch (e) {
+      console.error(`[SCOPE] ERROR: ${phase} 处理阶段失败，保留当前节点：${e && e.message}`)
+      return list
+    }
+  }
 
-  let out = await run(PRE, proxies)
-  if (DETECT.length) out = await run(DETECT, out)
+  let out = await safeRun(PRE, proxies, 'PRE')
+  if (DETECT.length) out = await safeRun(DETECT, out, 'DETECT')
 
   const total = out.length
   const withGeo = out.filter((p) => p._geo).length
@@ -226,7 +234,7 @@ async function operator(proxies = [], targetPlatform, context) {
     })
   }
 
-  return await run(POST, out)
+  return await safeRun(POST, out, 'POST')
 }
 
 
@@ -336,6 +344,14 @@ function resolveDnsProvider(value, dft, type, url) {
     return fallback('provider 为 Custom 时必须提供 dnsUrl（#dnsUrl=https://dns.alidns.com/dns-query）')
   }
   return provider
+}
+
+// 步骤 4 的过滤模式只接受两种值，非法值回退到对齐源 JSON 的 IPOnly。
+function resolveFilter6(value, fallback) {
+  const normalized = String(value === undefined ? fallback : value).trim()
+  if (normalized === 'IPOnly' || normalized === 'disabled') return normalized
+  console.error(`[SCOPE] ERROR: 无效的 filter6 "${normalized}"，已回退到 IPOnly`)
+  return 'IPOnly'
 }
 
 // `#internal` 解析出来是 true，`#internal=false` 是字符串，统一成布尔值

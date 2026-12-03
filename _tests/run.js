@@ -740,6 +740,46 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     } catch (e) { ok = false; err = e && e.message; }
     check('入口落地检测: smoke 不抛错', ok, err);
   }
+  {
+    // 非法 filter6 必须回退 IPOnly。
+    const filters = [];
+    const utils = makeProxyUtils({
+      process: async (list, steps) => {
+        for (const step of steps || []) {
+          if (step.type === 'Resolve Domain Operator' && step.args && step.args.type === 'IPv6') filters.push(step.args.filter);
+        }
+        return list;
+      },
+    });
+    await runScript('scripts/入口落地检测/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'a.example', port: 443 }],
+      args: { filter6: 'broken-value' },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: 'ok' }) } },
+      cache: new Map(),
+      options: {},
+    });
+    check('入口落地检测: 非法 filter6 回退 IPOnly', filters.includes('IPOnly') && !filters.includes('broken-value'), filters.join(','));
+  }
+  {
+    // ProxyUtils.process 抛错时不能把异常抛回 Sub-Store。
+    let calls = 0;
+    let error = '';
+    const utils = makeProxyUtils({
+      process: async () => { calls++; throw new Error('process failed'); },
+    });
+    try {
+      await runScript('scripts/入口落地检测/script.js', {
+        proxies: [{ name: 'X', type: 'vless', server: 'a.example', port: 443 }],
+        args: {},
+        utils,
+        substore: { info: () => {}, http: { get: async () => ({ body: 'ok' }) } },
+        cache: new Map(),
+        options: {},
+      });
+    } catch (e) { error = e && e.message; }
+    check('入口落地检测: process 抛错时不向外抛出', !error && calls > 0, error || ('calls=' + calls));
+  }
 
   // ---------------- 回归：Script Filter/Operator 的 content 必须是完整函数定义 ----------------
   // Sub-Store 用 dh(name, content) 拼成 new Function(..., content + " return name")，
@@ -846,7 +886,7 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
       check('入口落地检测: 好库(仅非任播IP有记录)判定为可用', /本地 GeoIP 库/.test(sawLocal), sawLocal.slice(0, 160));
     }
     // 步骤 4（IPv6 解析）的 filter 应默认对齐源 JSON = IPOnly，并可用 #filter6 覆盖
-    check('入口落地检测: 第4步 filter 默认 IPOnly', /type:\s*'IPv6'[\s\S]*?filter:\s*filter6/.test(src) && /const filter6\s*=\s*args\.filter6[\s\S]*?CONFIG\.filter6/.test(src), 'filter6 未接入');
+    check('入口落地检测: 第4步 filter 默认 IPOnly', /type:\s*'IPv6'[\s\S]*?filter:\s*filter6/.test(src) && /const filter6\s*=\s*resolveFilter6\(args\.filter6,\s*CONFIG\.filter6\)/.test(src), 'filter6 未接入');
     // 默认 DoH 源集合：至少 5 个 https，且含国内源（alidns/doh.pub）
     const dnsBlock = (src.match(/dnsUrl:\s*\[([\s\S]*?)\]/) || [])[1] || '';
     const dnsUrls = (dnsBlock.match(/https:\/\/[^']+/g) || []);
