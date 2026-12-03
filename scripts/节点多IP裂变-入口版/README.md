@@ -70,6 +70,12 @@
 - 键 `seq`：命名是否带序号，默认关闭（`false`）
 - 键 `resolveLimit` / `geoipLimit`：正整数，分别限制 DoH 总并发和地理查询并发
 
+> `mode=link` 时，云端脚本的实际参数来自 URL `#` 后面的键值，而不是仅保存在 Sub-Store 的 `arguments` 对象中。冒号、分号和换行需要做 URL 编码，例如：
+>
+> ```text
+> #noCache&ip=*.google.com%3A1.1.1.1
+> ```
+
 ### 手动补充 IP
 
 有些链路存在没有公开在域名解析里的入口 IP，可以把它们写在 `ip` 参数中：

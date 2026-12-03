@@ -157,6 +157,18 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     check('入口版: BGP 鹏博士按公司命名', out[3] && out[3].name === '鹏博士58 - X3', out[3] && out[3].name);
     check('入口版: 单线电信仍按运营商命名', out[4] && out[4].name === '电信202 - X4', out[4] && out[4].name);
   }
+  {
+    // 未命中公司表时，承载网判断只使用 ISP/AS 字段；不能因 org 名称里的 Telecom 误判为电信。
+    const utils = makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '116.242.224.7' }] }) });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'Teletron', type: 'vless', server: 'teletron.example', port: 443 }],
+      args: {},
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"CNC Group Guangdong province network","org":"Beijing Teletron Telecom Engineering Co., Ltd.","as":"AS4808 China Unicom Beijing Province Network","asname":"CHINA169-BJ","country":"中国","countryCode":"CN"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: 未命中公司时不由 org 的 Telecom 误判电信', out[0] && out[0].name === '联通116 - Teletron', out[0] && out[0].name);
+  }
 
   {
     // ip-api 返回 success 但 countryCode 为空 -> 不能写进 geo 缓存（否则空壳被永久命中）
@@ -169,7 +181,7 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
       substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Unknown","country":"","countryCode":""}' }) } },
       cache,
     });
-    check('入口版: 空countryCode不写geo缓存', ![...cache.keys()].some((k) => k === 'geo:v2:203.0.113.9'), [...cache.keys()].join(','));
+    check('入口版: 空countryCode不写geo缓存', ![...cache.keys()].some((k) => k === 'geo:v3:203.0.113.9'), [...cache.keys()].join(','));
     check('入口版: 空countryCode回退线路名命名', out[0] && /^移\/电\/联 - X/.test(out[0].name), out[0] && out[0].name);
   }
 
@@ -295,7 +307,7 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     check('入口版: GeoIP 缓存沿用默认 TTL', !!geoTtl && geoTtl.ttl === undefined, JSON.stringify(geoTtl));
   }
   {
-    // 默认允许与默认 EDNS 线路数一致的三路 DoH 并发，避免冷缓存下串行过慢。
+    // 默认使用三路 DoH 并发，避免冷缓存下全部串行过慢。
     let active = 0, maxActive = 0;
     const utils = makeProxyUtils({
       doh: async () => {

@@ -30,6 +30,7 @@
  *   seq            true / false。节点名称是否追加序号，默认 false。
  *   resolveLimit   正整数。全局同时进行的 DoH 请求数，默认 3。
  *   geoipLimit     正整数。同时查询归属地的 IP 数，默认 3。
+ *   mode=link 时，$arguments 从脚本 URL 的 # 参数读取；只填写 UI 的 arguments 对象不会传入云端脚本。
  *
  * 注意：
  *   - 只对「域名」节点裂变；server 本身是 IP 的节点不裂变，但也会查归属后改名（查不到则保留原名）；
@@ -99,7 +100,7 @@ async function operator(proxies = [], targetPlatform, context) {
     manualIps: '',
 
     // 并发限制：
-    //   resolveLimit：全局同时最多几个 DoH 请求；默认 3，与默认 EDNS 线路数对齐。
+    //   resolveLimit：全局同时最多几个 DoH 请求；默认 3。
     //   geoipLimit：  同时查询几个 IP 的归属地（ip-api 免费版约 45 次/分，别调太大）。
     resolveLimit: 3,
     geoipLimit: 3,
@@ -232,8 +233,10 @@ async function operator(proxies = [], targetPlatform, context) {
 
   // 公司（BGP/云厂商）优先，普通承载网再回退到运营商。
   const pickGeoOperator = (data) => {
-    const text = [data.isp, data.org, data.as, data.asname].filter(Boolean).join(' ');
-    return matchName(text, CONFIG.companyMap) || matchName(text, CONFIG.ispMap);
+    const companyText = [data.org, data.as, data.asname, data.isp].filter(Boolean).join(' ');
+    // 承载网只看 ISP/AS；org 里的公司名可能含有 Telecom 等误导词。
+    const lineText = [data.isp, data.asname, data.as].filter(Boolean).join(' ');
+    return matchName(companyText, CONFIG.companyMap) || matchName(lineText, CONFIG.ispMap);
   };
 
   // 取 IP 第一段：IPv4 取第一段数字（119.36.x.x → 119），IPv6 取第一组。
@@ -307,7 +310,7 @@ async function operator(proxies = [], targetPlatform, context) {
   };
 
   // DoH 全局并发限制：resolveLimit 限制的是实际网络请求数，而不是同时处理的节点数。
-  // 默认每个节点有 3 条 EDNS 线路，如果只在外层 mapLimit，单节点内部仍会一次发 3 个请求。
+  // 每个节点默认有 9 条 EDNS 线路，如果只在外层 mapLimit，单节点内部会同时发多个请求。
   const limitDoh = createLimiter(CONFIG.resolveLimit);
 
   // 退避等待：连续解析失败后插入一段 sleep，缓解被限速。
