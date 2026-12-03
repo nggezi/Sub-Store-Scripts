@@ -430,6 +430,107 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     check('入口版: nodoh=false 保持公开和手动合并', out.length === 3 && out.some((node) => node.server === '1.1.1.1'), JSON.stringify(out.map((node) => node.server)));
   }
   {
+    // country=cn：同一节点只保留 countryCode=CN 的入口 IP。
+    const utils = makeProxyUtils({
+      doh: async (o) => ({ answers: [{ type: 'A', data: o.edns === '111.47.229.151' ? '1.1.1.1' : '2.2.2.2' }] }),
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'a.example', port: 443 }],
+      args: { country: 'cn' },
+      utils,
+      substore: {
+        info: () => {},
+        http: {
+          get: async ({ url }) => {
+            const ip = String(url).split('/').pop().split('?')[0];
+            return { body: JSON.stringify({ status: 'success', isp: 'Example', country: ip === '1.1.1.1' ? '中国' : '美国', countryCode: ip === '1.1.1.1' ? 'CN' : 'US' }) };
+          },
+        },
+      },
+      cache: new Map(),
+    });
+    check('入口版: country=cn 只保留国内入口', out.length === 1 && out[0].server === '1.1.1.1', JSON.stringify(out.map((node) => node.server)));
+  }
+  {
+    // country=nocn：只保留已知非 CN 的入口 IP。
+    const utils = makeProxyUtils({
+      doh: async (o) => ({ answers: [{ type: 'A', data: o.edns === '111.47.229.151' ? '1.1.1.1' : '2.2.2.2' }] }),
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'a.example', port: 443 }],
+      args: { country: 'nocn' },
+      utils,
+      substore: {
+        info: () => {},
+        http: {
+          get: async ({ url }) => {
+            const ip = String(url).split('/').pop().split('?')[0];
+            return { body: JSON.stringify({ status: 'success', isp: 'Example', country: ip === '1.1.1.1' ? '中国' : '美国', countryCode: ip === '1.1.1.1' ? 'CN' : 'US' }) };
+          },
+        },
+      },
+      cache: new Map(),
+    });
+    check('入口版: country=nocn 只保留海外入口', out.length === 1 && out[0].server === '2.2.2.2', JSON.stringify(out.map((node) => node.server)));
+  }
+  {
+    // country=cn 时，全部为海外入口的域名节点不输出。
+    const utils = makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '2.2.2.2' }] }) });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'Oversea', type: 'vless', server: 'us.example', port: 443 }],
+      args: { country: 'cn' },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Example","country":"美国","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: country=cn 丢弃全海外节点', out.length === 0, 'len=' + out.length);
+  }
+  {
+    // country=all 或未设置时国内和海外入口都保留。
+    const utils = makeProxyUtils({
+      doh: async (o) => ({ answers: [{ type: 'A', data: o.edns === '111.47.229.151' ? '1.1.1.1' : '2.2.2.2' }] }),
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'a.example', port: 443 }],
+      args: { country: 'all' },
+      utils,
+      substore: {
+        info: () => {},
+        http: {
+          get: async ({ url }) => {
+            const ip = String(url).split('/').pop().split('?')[0];
+            return { body: JSON.stringify({ status: 'success', isp: 'Example', country: ip === '1.1.1.1' ? '中国' : '美国', countryCode: ip === '1.1.1.1' ? 'CN' : 'US' }) };
+          },
+        },
+      },
+      cache: new Map(),
+    });
+    check('入口版: country=all 保留国内和海外', out.length === 2, JSON.stringify(out.map((node) => node.server)));
+  }
+  {
+    // country 过滤对已经是 IP 的节点同样生效。
+    const utils = makeProxyUtils();
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [
+        { name: 'CN', type: 'ss', server: '119.36.124.169', port: 443 },
+        { name: 'US', type: 'ss', server: '8.8.8.8', port: 443 },
+      ],
+      args: { country: 'cn' },
+      utils,
+      substore: {
+        info: () => {},
+        http: {
+          get: async ({ url }) => {
+            const ip = String(url).split('/').pop().split('?')[0];
+            return { body: JSON.stringify({ status: 'success', isp: 'Example', country: ip === '119.36.124.169' ? '中国' : '美国', countryCode: ip === '119.36.124.169' ? 'CN' : 'US' }) };
+          },
+        },
+      },
+      cache: new Map(),
+    });
+    check('入口版: country=cn 过滤海外 IP 节点', out.length === 1 && out[0].server === '119.36.124.169', JSON.stringify(out.map((node) => node.server)));
+  }
+  {
     // ip 参数命中域名时，手动确认的 IP 与公开解析结果合并成节点。
     const utils = makeProxyUtils({
       doh: async () => ({ answers: [

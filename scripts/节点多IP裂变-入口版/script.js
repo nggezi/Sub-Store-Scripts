@@ -29,6 +29,7 @@
  *                  命中的域名会把公开解析结果和手动 IP 合并、去重后一起裂变。
  *   seq            true / false。节点名称是否追加序号，默认 false。
  *   nodoh          true / false。true 时完全跳过 DoH，只用 ip 参数中的手动 IP。
+ *   country        all / cn / nocn。按入口 IP 国家过滤结果，默认 all。
  *   resolveLimit   正整数。全局同时进行的 DoH 请求数，默认 3。
  *   geoipLimit     正整数。同时查询归属地的 IP 数，默认 3。
  *   resolveRetries / resolveBackoffAfter / resolveBackoffMs / resolveBackoffMaxMs
@@ -103,6 +104,9 @@ async function operator(proxies = [], targetPlatform, context) {
 
     // true 时跳过 DoH，只裂变 ip 参数中手动提供的 IP；没有映射的域名保持原节点。
     noDoh: false,
+
+    // 入口 IP 国家过滤：all / cn / nocn。countryCode 未知时 cn/nocn 都不保留。
+    countryFilter: 'all',
 
     // 手动补充 IP（参数 key=ip）。格式：域名:IP1;IP2，可写多行。
     // 命中的域名会把这些 IP 追加到公开 DoH 解析结果之后，统一去重。
@@ -221,6 +225,11 @@ async function operator(proxies = [], targetPlatform, context) {
         // seq 兼容 true / 'true' / 1 / '1'
         if (arg.seq != null) CONFIG.seq = arg.seq === true || arg.seq === 'true' || arg.seq === 1 || arg.seq === '1';
         if (arg.nodoh != null) CONFIG.noDoh = arg.nodoh === true || arg.nodoh === 'true' || arg.nodoh === 1 || arg.nodoh === '1';
+        if (arg.country != null) {
+          const country = String(arg.country).trim().toLowerCase();
+          if (country === 'all' || country === 'cn' || country === 'nocn') CONFIG.countryFilter = country;
+          else log(`ignored invalid country=${arg.country}; expected all, cn or nocn`);
+        }
         if (arg.ip != null) CONFIG.manualIps = arg.ip;
         if (arg.resolveLimit != null) CONFIG.resolveLimit = toPositiveInt(arg.resolveLimit, CONFIG.resolveLimit, 32);
         if (arg.geoipLimit != null) CONFIG.geoipLimit = toPositiveInt(arg.geoipLimit, CONFIG.geoipLimit, 32);
@@ -550,7 +559,7 @@ async function operator(proxies = [], targetPlatform, context) {
       p && typeof p === 'object' ? { ...p } : p
     ));
 
-    log(`operator start, proxies=${(proxies || []).length}, edns lines=${CONFIG.edns.length}, dohs=${(CONFIG.dohs || []).length}, manual domains=${manualIpMap.exact.size + manualIpMap.patterns.length}, nodoh=${CONFIG.noDoh}, retries=${CONFIG.resolveRetries}`);
+    log(`operator start, proxies=${(proxies || []).length}, edns lines=${CONFIG.edns.length}, dohs=${(CONFIG.dohs || []).length}, manual domains=${manualIpMap.exact.size + manualIpMap.patterns.length}, nodoh=${CONFIG.noDoh}, country=${CONFIG.countryFilter}, retries=${CONFIG.resolveRetries}`);
 
     // 本次运行真正解析过的节点集合：只有它们才允许走裂变分支。
     // 不能只看 p._resolved_ips 是否存在——上游脚本（或历史残留）可能把该字段
@@ -608,9 +617,17 @@ async function operator(proxies = [], targetPlatform, context) {
     // 3. Node 版批量查归属地；缺项或批量不可用时按 geoipLimit 单查补齐。
     const geoMap = await geoipBatch([...allIps]);
 
+    const countryAllowed = (geo) => {
+      if (CONFIG.countryFilter === 'all') return true;
+      const code = String(geo && geo.countryCode || '').toUpperCase();
+      if (CONFIG.countryFilter === 'cn') return code === 'CN';
+      return !!code && code !== 'CN';
+    };
+
     // 4. 裂变命名：每个节点的每个唯一 IP 生成一条新节点。
     const list = [];
     const base = cleanNode; // 复制节点时先剥掉内部字段
+    let droppedByCountry = 0;
     nodes.forEach((p = {}) => {
       const ips = p._resolved_ips;
       // 只有本次真正解析过的节点才裂变；其余（含 server 已是 IP 的）原样保留
@@ -628,8 +645,14 @@ async function operator(proxies = [], targetPlatform, context) {
           });
         });
         // 没有任何有效 IP：原样保留（剥内部字段）
-        if (nodeIps.length === 0) { list.push(base(p)); return; }
-        nodeIps.forEach((ip, i) => {
+        if (nodeIps.length === 0) {
+          if (CONFIG.countryFilter === 'all') list.push(base(p));
+          else droppedByCountry += 1;
+          return;
+        }
+        const allowedIps = nodeIps.filter((ip) => countryAllowed(geoMap.get(ip) || {}));
+        if (allowedIps.length === 0) { droppedByCountry += 1; return; }
+        allowedIps.forEach((ip, i) => {
           const geo = geoMap.get(ip) || {};
           const prefix = buildPrefix(ip, geo, nodeLines.get(ip));
           // 复制原节点，仅替换 server 与 name，其余字段（端口/uuid/协议等）保持不变。
@@ -637,12 +660,13 @@ async function operator(proxies = [], targetPlatform, context) {
           list.push({ ...base(p), name: newName, server: ip });
         });
         // 可选：额外保留一条原始域名节点（_domain 一定存在，这里再兜一层）
-        if (CONFIG.keepOriginal && p._domain) list.push({ ...base(p), name: `原始 - ${p.name}`, server: p._domain });
+        if (CONFIG.keepOriginal && p._domain && CONFIG.countryFilter === 'all') list.push({ ...base(p), name: `原始 - ${p.name}`, server: p._domain });
       } else if (ipLiteralNow.has(p)) {
         // server 本身就是 IP：不裂变，但按归属改名（server 保持不变）。
         // 查不到国家/运营商时保留原名不动，避免输出无意义名字。
         const ip = String(p.server);
         const geo = geoMap.get(ip) || {};
+        if (!countryAllowed(geo)) { droppedByCountry += 1; return; }
         const cn = countryCN(geo.country, geo.countryCode);
         const hasGeo = (geo.operator && geo.countryCode === 'CN') || cn;
         if (hasGeo) {
@@ -653,9 +677,12 @@ async function operator(proxies = [], targetPlatform, context) {
         }
       } else {
         // 无解析结果 → 原样保留
-        list.push(base(p));
+        if (CONFIG.countryFilter === 'all') list.push(base(p));
+        else droppedByCountry += 1;
       }
     });
+
+    if (CONFIG.countryFilter !== 'all') log(`country filter=${CONFIG.countryFilter}, dropped nodes=${droppedByCountry}`);
 
     log(`operator done, output=${list.length}`);
     return list;
