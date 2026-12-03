@@ -497,7 +497,7 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
       substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"China Telecom","country":"中国","countryCode":"CN"}' }) } },
       cache: new Map(),
     });
-    check('入口版: 同前缀不同 IP 自动消除重名', new Set(out.map((node) => node.name)).size === out.length, JSON.stringify(out.map((node) => node.name)));
+    check('入口版: 同前缀不同 IP 保留原名', out.length === 2 && out.every((node) => node.name === '电信116 - X'), JSON.stringify(out.map((node) => node.name)));
   }
   {
     // 同一份缓存下切换 DoH 源时必须重新解析。

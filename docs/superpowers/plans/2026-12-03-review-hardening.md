@@ -675,7 +675,7 @@ Review checklist and changes made during review:
 
 All tasks implemented and verified.
 
-- Task 1: unique output names with automatic ` (n)` suffix
+- Task 1: superseded by 2026-12-04 change request; duplicate names are intentionally preserved
 - Task 2: resolver-scoped `doh:v3` cache + inflight request deduplication
 - Task 3: healthy-source-first fallback, bounded backoff, runtime overrides
 - Task 4: EDNS line fallback scoped per node
@@ -689,7 +689,6 @@ Final local result: `79 passed, 0 failed`; all three scripts pass `node --check`
 Public bitz verification:
 
 - HTTP 200, 131,077 bytes, about 30.2 seconds
-- 445 nodes, 445 unique names, 0 duplicate names
-- 54 collision suffixes applied
+- 445 nodes; duplicate names are allowed by the latest product decision
 - manual `1.1.1.1` node remains present
 - CORS preflight 200 with `access-control-allow-origin: https://sub.kimma.org` and `vary: Origin`
