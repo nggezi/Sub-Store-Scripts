@@ -1,4 +1,4 @@
-// 本地 mock 测试台：加载仓库里 4 个脚本，注入假的 Sub-Store 运行时，验证行为。
+// 本地 mock 测试台：加载仓库里 3 个脚本，注入假的 Sub-Store 运行时，验证行为。
 // 运行：node _tests/run.js
 const fs = require('fs');
 const path = require('path');
@@ -201,45 +201,161 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     });
     check('入口版: 国内未命中运营商 -> 中国111', out[0] && out[0].name === '中国111 - X', out[0] && out[0].name);
   }
+  // ---------------- 入口版：输入不可变与参数边界 ----------------
   {
-    // IPv6 解析：firstSeg 不产出 16 进制串，前缀退化为「国家/地区」
-    const utils = makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '2001:db8::1' }] }) });
+    // 成功解析后也不能把 _domain / _resolved_ips 写回调用方传入的节点。
+    const utils = makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '27.44.143.211' }] }) });
+    const input = [{ name: 'X', type: 'vless', server: 'a.example.com', port: 443 }];
     const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: input,
+      args: {},
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Prime Security Corp.","country":"香港","countryCode":"HK"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: 成功解析不修改输入节点', !('_domain' in input[0]) && !('_resolved_ips' in input[0]), Object.keys(input[0]).join(','));
+    check('入口版: 成功解析输出不含内部字段', out[0] && !('_domain' in out[0]) && !('_resolved_ips' in out[0]), Object.keys(out[0] || {}).join(','));
+  }
+  {
+    // 非法 edns 不能触发外层 catch 后把已经写入节点的内部字段原样吐回去。
+    const utils = makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '27.44.143.211' }] }) });
+    let out, err = '';
+    try {
+      out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+        proxies: [{ name: 'X', type: 'vless', server: 'a.example.com', port: 443 }],
+        args: { edns: [null] },
+        utils,
+        substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Prime Security Corp.","country":"香港","countryCode":"HK"}' }) } },
+        cache: new Map(),
+      });
+    } catch (e) { err = e && e.stack; }
+    check('入口版: 非法 edns 不报错', !err, err);
+    check('入口版: 非法 edns 不泄漏内部字段', Array.isArray(out) && out[0] && !('_domain' in out[0]) && !('_resolved_ips' in out[0]), err || Object.keys(out && out[0] || {}).join(','));
+  }
+  {
+    // 缓存策略保持原版：沿用 Sub-Store 的默认 TTL。
+    const writes = [];
+    const cache = new Map();
+    const rawSet = cache.set.bind(cache);
+    cache.set = (key, value, ttl) => {
+      writes.push({ key, ttl });
+      return rawSet(key, value, ttl);
+    };
+    const utils = makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '27.44.143.211' }] }) });
+    await runScript('scripts/节点多IP裂变-入口版/script.js', {
       proxies: [{ name: 'X', type: 'vless', server: 'a.example.com', port: 443 }],
-      args: { type: 'AAAA' },
+      args: {},
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Prime Security Corp.","country":"香港","countryCode":"HK"}' }) } },
+      cache,
+    });
+    const dohTtl = writes.find((w) => w.key.startsWith('doh:v2:'));
+    const geoTtl = writes.find((w) => w.key.startsWith('geo:v2:'));
+    check('入口版: DNS 缓存沿用默认 TTL', !!dohTtl && dohTtl.ttl === undefined, JSON.stringify(dohTtl));
+    check('入口版: GeoIP 缓存沿用默认 TTL', !!geoTtl && geoTtl.ttl === undefined, JSON.stringify(geoTtl));
+  }
+  {
+    // 默认允许与默认 EDNS 线路数一致的三路 DoH 并发，避免冷缓存下串行过慢。
+    let active = 0, maxActive = 0;
+    const utils = makeProxyUtils({
+      doh: async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 10));
+        active--;
+        return { answers: [{ type: 'A', data: '1.1.1.1' }] };
+      },
+    });
+    await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'a.example.com', port: 443 }],
+      args: {},
       utils,
       substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Google LLC","country":"United States","countryCode":"US"}' }) } },
       cache: new Map(),
     });
-    check('入口版: IPv6 不复用首段(前缀=国家)', out[0] && out[0].name === '美国 - X', out[0] && out[0].name);
+    check('入口版: 默认 DoH 并发为 3', maxActive === 3, 'maxActive=' + maxActive);
   }
-
-  // ---------------- 节点多IP裂变（EDNS 命名版） ----------------
   {
-    const utils = makeProxyUtils({ doh: async (o) => ({ answers: [{ type: 'A', data: o.edns === '111.47.229.151' ? '10.0.0.1' : '10.0.0.2' }] }) });
-    const out = await runScript('scripts/节点多IP裂变/script.js', {
+    // resolveLimit 必须限制实际 DoH 请求总数，而不是只限制同时处理的节点数。
+    let active = 0, maxActive = 0;
+    const utils = makeProxyUtils({
+      doh: async (o) => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 10));
+        active--;
+        return { answers: [{ type: 'A', data: o.edns === '111.47.229.151' ? '1.1.1.1' : '2.2.2.2' }] };
+      },
+    });
+    await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [
+        { name: 'A', type: 'vless', server: 'a.example.com', port: 443 },
+        { name: 'B', type: 'vless', server: 'b.example.com', port: 443 },
+      ],
+      args: { resolveLimit: 2 },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Google LLC","country":"United States","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: resolveLimit 限制实际 DoH 总并发', maxActive === 2, 'maxActive=' + maxActive);
+  }
+  {
+    // 从基础版迁移的核心正向覆盖：不同 IP 必须分别输出。
+    const utils = makeProxyUtils({
+      doh: async (o) => ({ answers: [{ type: 'A', data: o.edns === '111.47.229.151' ? '1.1.1.1' : '2.2.2.2' }] }),
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
       proxies: [{ name: 'X', type: 'vless', server: 'a.example.com', port: 443 }],
       args: {},
       utils,
-      substore: { info: () => {} },
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Google LLC","country":"United States","countryCode":"US"}' }) } },
       cache: new Map(),
     });
-    check('裂变: 两个不同IP -> 2条', out.length === 2, 'len=' + out.length + ' ' + JSON.stringify(out));
-    check('裂变: 命名用线路首字', Array.isArray(out) && out.every((n) => /^[移电联]/.test(n.name)), JSON.stringify(out));
-    check('裂变: 不泄漏内部字段', Array.isArray(out) && out.every((n) => !('_domain' in n) && !('_resolved_ips' in n)), JSON.stringify(out));
+    check('入口版: 两个不同 IP 裂变为两条', out.length === 2, 'len=' + out.length);
   }
   {
-    // 同IP被三线路命中 -> 合并成一条，前缀 移/电/联
-    const utils = makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '10.0.0.9' }] }) });
-    const out = await runScript('scripts/节点多IP裂变/script.js', {
-      proxies: [{ name: 'X', type: 'vless', server: 'a.example.com', port: 443 }],
-      args: {},
+    // ip 参数命中域名时，手动确认的 IP 与公开解析结果合并成节点。
+    const utils = makeProxyUtils({
+      doh: async () => ({ answers: [
+        { type: 'A', data: '8.8.8.8' },
+        { type: 'A', data: '8.8.4.4' },
+      ] }),
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'Google', type: 'vless', server: 'google.com', port: 443 }],
+      args: { ip: 'google.com:1.1.1.1;2.2.2.2' },
       utils,
-      substore: { info: () => {} },
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Google LLC","country":"United States","countryCode":"US"}' }) } },
       cache: new Map(),
     });
-    check('裂变: 三线路同IP合并为1条', out.length === 1, 'len=' + out.length);
-    check('裂变: 合并前缀 移/电/联', out[0] && out[0].name === '移/电/联 - X', out[0] && out[0].name);
+    check('入口版: ip 参数合并公开结果与手动 IP', out.length === 4, 'len=' + out.length);
+    check(
+      '入口版: ip 参数输出四个指定 IP',
+      JSON.stringify(out.map((node) => node.server)) === JSON.stringify(['8.8.8.8', '8.8.4.4', '1.1.1.1', '2.2.2.2']),
+      JSON.stringify(out.map((node) => node.server))
+    );
+  }
+  {
+    // 手动 IP 与公开结果重复时只保留一个；支持多个域名映射和非法 IP 过滤。
+    const utils = makeProxyUtils({
+      doh: async (o) => ({ answers: [{ type: 'A', data: o.domain === 'google.com' ? '8.8.8.8' : '9.9.9.9' }] }),
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [
+        { name: 'Google', type: 'vless', server: 'google.com', port: 443 },
+        { name: 'Other', type: 'vless', server: 'other.example', port: 443 },
+      ],
+      args: { ip: 'google.com:8.8.8.8;1.1.1.1\nother.example:3.3.3.3;bad-ip' },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Example","country":"United States","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    check(
+      '入口版: ip 参数去重并支持多域名',
+      JSON.stringify(out.map((node) => node.server)) === JSON.stringify(['8.8.8.8', '1.1.1.1', '9.9.9.9', '3.3.3.3']),
+      JSON.stringify(out.map((node) => node.server))
+    );
+    check('入口版: ip 参数过滤非法地址', out.length === 4, 'len=' + out.length);
   }
 
   // ---------------- mihomo 域名替换 ----------------

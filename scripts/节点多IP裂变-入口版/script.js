@@ -5,8 +5,8 @@
  *   把「域名类型」的节点，用 DoH（可带 EDNS Client Subnet）解析成多个入口 IP，
  *   再把每个 IP 裂变成一个独立节点；节点名前缀标注该入口 IP 的「运营商 + IP 第一段」。
  *
- * 与 ../节点多IP裂变 的区别：
- *   那一版用 EDNS 线路名命名（移/电/联）；本版用 IP 真实归属命名：
+ * 命名规则：
+ *   使用 IP 真实归属命名：
  *   国内 →「运营商+IP首段」（如「电信119 - 原名」），
  *   海外 →「国家/地区+IP首段」（如「新加坡119 - 原名」）。
  *
@@ -15,15 +15,27 @@
  *   2) 汇总所有唯一 IP，用 ip-api.com 查运营商与国家/地区；
  *   3) 每个唯一 IP 复制成一个新节点，server 换成该 IP，name 换成「运营商/国家+IP首段」。
  *
+ * 脚本参数（Sub-Store「键/值」中的 $arguments）：
+ *   edns           JSON 数组。每条 EDNS 线路包含 name 和 ip，例如：
+ *                  [{"name":"移动","ip":"111.47.229.151"}]
+ *   dohs           JSON 数组。DoH 服务器列表，例如：
+ *                  ["https://doh.pub/dns-query","https://dns.alidns.com/dns-query"]
+ *   doh            字符串。单个 DoH 地址，也支持直接粘贴 nameserver: YAML 文本。
+ *   ip             字符串。手动补充未公开的入口 IP，一行一个域名，多个 IP 用分号分隔：
+ *                    google.com:1.1.1.1;2.2.2.2
+ *                    example.com:3.3.3.3;4.4.4.4
+ *                  命中的域名会把公开解析结果和手动 IP 合并、去重后一起裂变。
+ *   seq            true / false。节点名称是否追加序号，默认 false。
+ *   resolveLimit   正整数。全局同时进行的 DoH 请求数，默认 3。
+ *   geoipLimit     正整数。同时查询归属地的 IP 数，默认 3。
+ *
  * 注意：
  *   - 只对「域名」节点裂变；server 本身是 IP 的节点不裂变，但也会查归属后改名（查不到则保留原名）；
  *   - 解析失败不抛错，会回退保留原节点；地理定位失败则回退用 EDNS 线路名命名；
  *   - 解析用「多 DoH 源轮询 + 失败换源重试 + 连续失败线性退避」，缓解单源被限速；
  *   - 解析/地理定位都做了并发限制，避免一次性打爆 DoH 或 ip-api 被限速；
- *   - 所有可调项集中在下方 CONFIG，运行时也可用脚本参数覆盖；
- *   - 自定义 DoH：脚本参数 key 填 `doh`（或 `dohs`），value 可直接粘一段
- *     mihomo 风格的 `nameserver:` YAML 文本，脚本会自动抽取其中的 http(s) 地址；
- *   - 缓存：解析结果与归属地都走 Sub-Store 的 scriptResourceCache（key 带版本号，升级可整体作废）；
+ *   - 未传参数时使用下方 CONFIG 的默认配置；
+ *   - 缓存：解析结果与归属地都走 Sub-Store 的 scriptResourceCache（key 带版本号，沿用 Sub-Store 默认缓存策略）；
  *     若以 mode=link 方式引入本脚本，可在链接后加 #noCache 让 Sub-Store 每次都重新拉取脚本内容（不吃脚本下载缓存）。
  */
 async function operator(proxies = [], targetPlatform, context) {
@@ -71,10 +83,14 @@ async function operator(proxies = [], targetPlatform, context) {
     // 是否额外保留一条原始域名节点（未解析，直接用原 server）。
     keepOriginal: false,
 
+    // 手动补充 IP（参数 key=ip）。格式：域名:IP1;IP2，可写多行。
+    // 命中的域名会把这些 IP 追加到公开 DoH 解析结果之后，统一去重。
+    manualIps: '',
+
     // 并发限制：
-    //   resolveLimit：每批同时解析几个节点（1 = 逐个串行，最稳；调大可加速但更易触发限速）；
+    //   resolveLimit：全局同时最多几个 DoH 请求；默认 3，与默认 EDNS 线路数对齐。
     //   geoipLimit：  同时查询几个 IP 的归属地（ip-api 免费版约 45 次/分，别调太大）。
-    resolveLimit: 1,
+    resolveLimit: 3,
     geoipLimit: 3,
 
     // 运营商英文 → 中文 映射。ip-api 的 isp 字段是英文，这里转成中文用于命名。
@@ -92,6 +108,11 @@ async function operator(proxies = [], targetPlatform, context) {
     ],
   };
   // ============================================================
+
+  // 日志：优先走 Sub-Store 的 info 通道，没有就忽略（不报错）。
+  const log = (msg) => {
+    try { if (typeof $substore !== 'undefined' && $substore && $substore.info) $substore.info(msg); } catch (e) {}
+  };
 
   // 从一段文本里提取 DoH 地址：既认「一行一个 URL」，也认 mihomo/Clash 风格的
   // `nameserver:` YAML 块（含 `- https://...` 子项），还认 JSON 数组/对象。
@@ -131,7 +152,7 @@ async function operator(proxies = [], targetPlatform, context) {
     return out;
   };
 
-  // 运行时参数（Sub-Store「键/值」）可覆盖 CONFIG 中的 edns / dohs / doh / seq。
+  // 运行时参数（Sub-Store「键/值」）可覆盖 CONFIG 中的 edns / dohs / doh / seq / 并发数。
   // 支持多种格式：JSON 数组（只给 edns）、JSON 对象、Sub-Store 传的对象，
   // 以及 doh/dohs 直接粘贴的 `nameserver:` YAML 文本（自动抽取其中 DoH 地址）。
   try {
@@ -143,9 +164,15 @@ async function operator(proxies = [], targetPlatform, context) {
         if (s.startsWith('{') || s.startsWith('[')) { try { arg = JSON.parse(s); } catch (e) {} }
       }
       if (Array.isArray(arg)) {
-        if (arg.length) CONFIG.edns = arg; // 参数直接是 edns 数组
+        const edns = normalizeEdns(arg, ProxyUtils);
+        if (edns.length) CONFIG.edns = edns;
+        else log('ignored invalid $arguments edns array');
       } else if (arg && typeof arg === 'object') {
-        if (Array.isArray(arg.edns) && arg.edns.length) CONFIG.edns = arg.edns;
+        if (arg.edns != null) {
+          const edns = normalizeEdns(arg.edns, ProxyUtils);
+          if (edns.length) CONFIG.edns = edns;
+          else log('ignored invalid edns arguments; kept CONFIG.edns');
+        }
         // dohs 优先（数组），其次 doh；
         // doh/dohs 的 value 也可以是文本（含 nameserver YAML 块），统一抽取其中 DoH 地址。
         if (arg.dohs != null) {
@@ -157,6 +184,9 @@ async function operator(proxies = [], targetPlatform, context) {
         }
         // seq 兼容 true / 'true' / 1 / '1'
         if (arg.seq != null) CONFIG.seq = arg.seq === true || arg.seq === 'true' || arg.seq === 1 || arg.seq === '1';
+        if (arg.ip != null) CONFIG.manualIps = arg.ip;
+        if (arg.resolveLimit != null) CONFIG.resolveLimit = toPositiveInt(arg.resolveLimit, CONFIG.resolveLimit, 32);
+        if (arg.geoipLimit != null) CONFIG.geoipLimit = toPositiveInt(arg.geoipLimit, CONFIG.geoipLimit, 32);
       } else if (typeof arg === 'string') {
         // 非 JSON 的纯文本参数：直接当作 DoH 配置文本抽取（方便只填一段 nameserver）。
         const urls = extractDohUrls(arg);
@@ -165,10 +195,7 @@ async function operator(proxies = [], targetPlatform, context) {
     }
   } catch (e) {}
 
-  // 日志：优先走 Sub-Store 的 info 通道，没有就忽略（不报错）。
-  const log = (msg) => {
-    try { if (typeof $substore !== 'undefined' && $substore && $substore.info) $substore.info(msg); } catch (e) {}
-  };
+  const manualIpMap = parseManualIpMap(CONFIG.manualIps, ProxyUtils);
 
   // 按 ispMap 把英文 ISP 转中文；未命中返回空串（外层会走兜底命名）。
   const mapIsp = (isp) => {
@@ -217,15 +244,19 @@ async function operator(proxies = [], targetPlatform, context) {
 
   // 去掉脚本内部字段，避免泄漏进输出节点（_domain / _resolved_ips）。
   const cleanNode = (p) => {
+    if (!p || typeof p !== 'object') return p;
     const { _domain, _resolved_ips, ...rest } = p;
     return rest;
   };
 
   // scriptResourceCache 是 Sub-Store 提供的脚本级缓存，用于避免重复 DoH / 定位请求。
-  // 某些环境可能没有该对象，用 try/catch 兜底，缓存失败不影响主流程。
-  const cache = scriptResourceCache;
-  const cacheGet = (k) => { try { return cache.get(k); } catch (e) { return undefined; } };
-  const cacheSet = (k, v) => { try { cache.set(k, v); } catch (e) {} };
+  // 某些环境可能没有该对象；缓存失败不影响主流程。
+  const cache = typeof scriptResourceCache !== 'undefined' && scriptResourceCache ? scriptResourceCache : null;
+  const cacheGet = (k) => { try { return cache && cache.get(k); } catch (e) { return undefined; } };
+  const cacheSet = (k, v) => {
+    if (!cache) return;
+    try { cache.set(k, v); } catch (e) {}
+  };
 
   // 并发限制器：最多 limit 个任务同时执行，避免一次性打爆接口。
   const mapLimit = async (items, limit, fn) => {
@@ -242,6 +273,10 @@ async function operator(proxies = [], targetPlatform, context) {
     await Promise.all(Array.from({ length: n }, run));
     return results;
   };
+
+  // DoH 全局并发限制：resolveLimit 限制的是实际网络请求数，而不是同时处理的节点数。
+  // 默认每个节点有 3 条 EDNS 线路，如果只在外层 mapLimit，单节点内部仍会一次发 3 个请求。
+  const limitDoh = createLimiter(CONFIG.resolveLimit);
 
   // 退避等待：连续解析失败后插入一段 sleep，缓解被限速。
   // 计数**按 DoH 源**分桶：并发解析多个节点时，各源互不干扰，
@@ -293,7 +328,7 @@ async function operator(proxies = [], targetPlatform, context) {
     for (const url of targets) {
       try {
         // ProxyUtils.doh 是 Sub-Store 内置的 DoH 工具；edns 传 IP 字符串即启用 ECS。
-        const res = await ProxyUtils.doh({ url, domain, type: CONFIG.type, edns: ip });
+        const res = await limitDoh(() => ProxyUtils.doh({ url, domain, type: CONFIG.type, edns: ip }));
         const { answers } = res;
         if (!Array.isArray(answers) || answers.length === 0) throw new Error('No answers');
         let result = answers
@@ -378,7 +413,13 @@ async function operator(proxies = [], targetPlatform, context) {
   };
 
   try {
-    log(`operator start, proxies=${(proxies || []).length}, edns lines=${CONFIG.edns.length}, dohs=${(CONFIG.dohs || []).length}, retries=${CONFIG.resolveRetries}`);
+    // 在副本上做解析和中间字段写入，避免污染调用方传入的节点对象。
+    // 即使中途发生异常，也只返回清理后的副本。
+    const nodes = (Array.isArray(proxies) ? proxies : []).map((p) => (
+      p && typeof p === 'object' ? { ...p } : p
+    ));
+
+    log(`operator start, proxies=${(proxies || []).length}, edns lines=${CONFIG.edns.length}, dohs=${(CONFIG.dohs || []).length}, manual domains=${manualIpMap.size}, retries=${CONFIG.resolveRetries}`);
 
     // 本次运行真正解析过的节点集合：只有它们才允许走裂变分支。
     // 不能只看 p._resolved_ips 是否存在——上游脚本（或历史残留）可能把该字段
@@ -388,9 +429,9 @@ async function operator(proxies = [], targetPlatform, context) {
     // server 本身就是 IP 的节点：不裂变，但也要查归属后重命名（纯改名，server 不变）。
     const ipLiteralNow = new Set();
 
-    // 1. 解析所有域名节点：按 resolveLimit 控制并发，单节点内多条 EDNS 线路并发。
+    // 1. 解析所有域名节点：外层按节点分批，内部每条 EDNS 线路也由 limitDoh 做全局请求限流。
     //    server 已是 IP 的节点跳过解析，但记下来，稍后统一查归属改名。
-    await mapLimit(proxies || [], CONFIG.resolveLimit, async (p) => {
+    await mapLimit(nodes, CONFIG.resolveLimit, async (p) => {
       if (!p || !p.server) return;
       if (ProxyUtils.isIP(p.server)) {
         ipLiteralNow.add(p);
@@ -400,6 +441,10 @@ async function operator(proxies = [], targetPlatform, context) {
       p._resolved_ips = await Promise.all(
         CONFIG.edns.map(({ ip, name }) => resolve(p.server, { ip, name }))
       );
+      const manualIps = manualIpMap.get(normalizeDomain(p.server));
+      if (manualIps && manualIps.length) {
+        p._resolved_ips.push({ name: '手动', result: manualIps.slice() });
+      }
       resolvedNow.add(p);
     });
 
@@ -407,7 +452,7 @@ async function operator(proxies = [], targetPlatform, context) {
     //    server 本身是 IP 的节点也把其 IP 纳入，供步骤 3 查归属。
     const ipLines = new Map();
     const allIps = new Set();
-    (proxies || []).forEach((p = {}) => {
+    nodes.forEach((p = {}) => {
       if (ipLiteralNow.has(p)) {
         allIps.add(String(p.server));
         return;
@@ -435,7 +480,7 @@ async function operator(proxies = [], targetPlatform, context) {
     // 4. 裂变命名：每个节点的每个唯一 IP 生成一条新节点。
     const list = [];
     const base = cleanNode; // 复制节点时先剥掉内部字段
-    (proxies || []).forEach((p = {}) => {
+    nodes.forEach((p = {}) => {
       const ips = p._resolved_ips;
       // 只有本次真正解析过的节点才裂变；其余（含 server 已是 IP 的）原样保留
       if (resolvedNow.has(p) && Array.isArray(ips) && ips.length > 0) {
@@ -482,6 +527,110 @@ async function operator(proxies = [], targetPlatform, context) {
   } catch (e) {
     // 兜底：任何意外错误都不让订阅失败，记录日志并返回原始节点。
     log(`operator ERROR: ${(e && e.stack) || e}`);
-    return proxies || [];
+    return (Array.isArray(proxies) ? proxies : []).map(cleanNode);
   }
+}
+
+// 正整数参数归一化：非法值保留默认值，并限制上限，避免过大的并发或缓存时间。
+function toPositiveInt(value, fallback, max) {
+  const n = Number.parseInt(String(value), 10);
+  if (!Number.isFinite(n) || n < 1) return fallback;
+  return Math.min(n, max);
+}
+
+// 校验 EDNS 线路数组。单个坏项只跳过，不让整个脚本进入异常回退路径。
+function normalizeEdns(value, ProxyUtils) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name == null ? '' : item.name).trim();
+    const ip = String(item.ip == null ? '' : item.ip).trim();
+    if (!name || !ip) continue;
+    let valid = false;
+    try { valid = typeof ProxyUtils.isIP === 'function' && ProxyUtils.isIP(ip); } catch (e) {}
+    if (!valid) continue;
+    const key = `${name}\u0000${ip}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ name, ip });
+  }
+  return out;
+}
+
+// 统一域名匹配格式：去空白、去尾点、转小写。
+function normalizeDomain(value) {
+  return String(value == null ? '' : value).trim().toLowerCase().replace(/\.$/, '');
+}
+
+// 解析手动补充 IP。支持文本：
+//   google.com:1.1.1.1;2.2.2.2
+//   example.com:3.3.3.3;4.4.4.4
+// 也兼容 JSON 对象和对象形式的 $arguments.ip。
+function parseManualIpMap(value, ProxyUtils) {
+  const result = new Map();
+  const add = (domain, rawIps) => {
+    const key = normalizeDomain(domain);
+    if (!key) return;
+    const values = Array.isArray(rawIps) ? rawIps : String(rawIps == null ? '' : rawIps).split(/[;,\s]+/);
+    for (const raw of values) {
+      const ip = String(raw == null ? '' : raw).trim().replace(/^["']|["']$/g, '');
+      if (!ip) continue;
+      let valid = false;
+      try { valid = typeof ProxyUtils.isIP === 'function' && ProxyUtils.isIP(ip); } catch (e) {}
+      if (!valid) continue;
+      if (!result.has(key)) result.set(key, []);
+      const list = result.get(key);
+      if (!list.includes(ip)) list.push(ip);
+    }
+  };
+
+  let input = value;
+  if (typeof input === 'string') {
+    const text = input.trim();
+    if (!text) return result;
+    if (text.startsWith('{')) {
+      try { input = JSON.parse(text); } catch (e) {}
+    }
+  }
+
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const source = input.hosts && typeof input.hosts === 'object' ? input.hosts : input;
+    for (const [domain, ips] of Object.entries(source)) add(domain, ips);
+    return result;
+  }
+
+  const lines = Array.isArray(input) ? input : String(input == null ? '' : input).split(/\r?\n/);
+  for (const originalLine of lines) {
+    const line = String(originalLine == null ? '' : originalLine).trim();
+    if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+    const match = line.match(/^(?:[-*]\s*)?["']?([^"':]+?)["']?\s*:\s*(.+)$/);
+    if (!match) continue;
+    add(match[1], match[2]);
+  }
+  return result;
+}
+
+// 简单并发信号量：限制真正同时在飞的异步任务数量。
+function createLimiter(limit) {
+  const max = toPositiveInt(limit, 1, 32);
+  let active = 0;
+  const queue = [];
+  const drain = () => {
+    while (active < max && queue.length) {
+      const task = queue.shift();
+      active++;
+      Promise.resolve()
+        .then(task.fn)
+        .then(
+          (value) => { active--; task.resolve(value); drain(); },
+          (error) => { active--; task.reject(error); drain(); }
+        );
+    }
+  };
+  return (fn) => new Promise((resolve, reject) => {
+    queue.push({ fn, resolve, reject });
+    drain();
+  });
 }
