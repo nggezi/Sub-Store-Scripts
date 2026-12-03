@@ -724,6 +724,21 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     check('mihomo: JSON 多键映射全部生效', out[0].server === 'x.example' && out[1].server === 'y.example', JSON.stringify(out));
   }
 
+  {
+    // seq=true 的序号命名保持原行为。
+    const utils = makeProxyUtils({
+      doh: async (o) => ({ answers: [{ type: 'A', data: o.edns === '111.47.229.151' ? '1.1.1.1' : '2.2.2.2' }] }),
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'a.example', port: 443 }],
+      args: { seq: true },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Example","country":"美国","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: seq=true 保持序号命名', out[0] && out[1] && / 1 - X$/.test(out[0].name) && / 2 - X$/.test(out[1].name), JSON.stringify(out.map((node) => node.name)));
+  }
+
   // ---------------- 入口落地检测: smoke + 关键逻辑回归 ----------------
   {
     const utils = makeProxyUtils({ process: async (list) => list });

@@ -250,8 +250,8 @@ async function operator(proxies = [], targetPlatform, context) {
     return matchName(companyText, CONFIG.companyMap) || matchName(lineText, CONFIG.ispMap);
   };
 
-  // 取 IP 第一段：IPv4 取第一段数字（119.36.x.x → 119），IPv6 取第一组。
-  // IPv6 首组是 16 进制串（2001），直接拼接无意义，这里返回空串让前缀退化为运营商/国家。
+  // 取 IP 第一段：IPv4 取第一段数字（119.36.x.x → 119）。
+  // IPv6 不拼 16 进制首组，返回空串让前缀退化为运营商/国家。
   const firstSeg = (ip) => {
     const s = String(ip || '');
     if (s.includes(':')) return '';
