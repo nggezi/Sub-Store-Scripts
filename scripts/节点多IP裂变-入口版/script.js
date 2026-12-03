@@ -515,6 +515,15 @@ async function operator(proxies = [], targetPlatform, context) {
     // 4. 裂变命名：每个节点的每个唯一 IP 生成一条新节点。
     const list = [];
     const base = cleanNode; // 复制节点时先剥掉内部字段
+    const usedNames = new Set();
+    const pushOutput = (node) => {
+      const original = String(node && node.name != null ? node.name : '');
+      let name = original;
+      let suffix = 2;
+      while (usedNames.has(name)) name = `${original} (${suffix++})`;
+      usedNames.add(name);
+      list.push(name === original ? node : { ...node, name });
+    };
     nodes.forEach((p = {}) => {
       const ips = p._resolved_ips;
       // 只有本次真正解析过的节点才裂变；其余（含 server 已是 IP 的）原样保留
@@ -528,16 +537,16 @@ async function operator(proxies = [], targetPlatform, context) {
           });
         });
         // 没有任何有效 IP：原样保留（剥内部字段）
-        if (nodeIps.length === 0) { list.push(base(p)); return; }
+        if (nodeIps.length === 0) { pushOutput(base(p)); return; }
         nodeIps.forEach((ip, i) => {
           const geo = geoMap.get(ip) || {};
           const prefix = buildPrefix(ip, geo, ipLines.get(ip));
           // 复制原节点，仅替换 server 与 name，其余字段（端口/uuid/协议等）保持不变。
           const newName = CONFIG.seq ? `${prefix} ${i + 1} - ${p.name}` : `${prefix} - ${p.name}`;
-          list.push({ ...base(p), name: newName, server: ip });
+          pushOutput({ ...base(p), name: newName, server: ip });
         });
         // 可选：额外保留一条原始域名节点（_domain 一定存在，这里再兜一层）
-        if (CONFIG.keepOriginal && p._domain) list.push({ ...base(p), name: `原始 - ${p.name}`, server: p._domain });
+        if (CONFIG.keepOriginal && p._domain) pushOutput({ ...base(p), name: `原始 - ${p.name}`, server: p._domain });
       } else if (ipLiteralNow.has(p)) {
         // server 本身就是 IP：不裂变，但按归属改名（server 保持不变）。
         // 查不到国家/运营商时保留原名不动，避免输出无意义名字。
@@ -547,13 +556,13 @@ async function operator(proxies = [], targetPlatform, context) {
         const hasGeo = (geo.operator && geo.countryCode === 'CN') || cn;
         if (hasGeo) {
           const prefix = buildPrefix(ip, geo, undefined);
-          list.push({ ...base(p), name: `${prefix} - ${p.name}` });
+          pushOutput({ ...base(p), name: `${prefix} - ${p.name}` });
         } else {
-          list.push(base(p));
+          pushOutput(base(p));
         }
       } else {
         // 无解析结果 → 原样保留
-        list.push(base(p));
+        pushOutput(base(p));
       }
     });
 

@@ -482,6 +482,23 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
       JSON.stringify(out.map((node) => node.server))
     );
   }
+  {
+    // 同运营商、同 IP 首段的不同地址会产生相同前缀，最终节点名必须自动唯一。
+    const utils = makeProxyUtils({
+      doh: async (o) => ({ answers: [{ type: 'A', data: o.domain === 'a.example' ? '116.207.1.1' : '116.228.2.2' }] }),
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [
+        { name: 'X', type: 'vless', server: 'a.example', port: 443 },
+        { name: 'X', type: 'vless', server: 'b.example', port: 443 },
+      ],
+      args: {},
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"China Telecom","country":"中国","countryCode":"CN"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: 同前缀不同 IP 自动消除重名', new Set(out.map((node) => node.name)).size === out.length, JSON.stringify(out.map((node) => node.name)));
+  }
 
   // ---------------- mihomo 域名替换 ----------------
   {
