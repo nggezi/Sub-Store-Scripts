@@ -670,3 +670,26 @@ Review checklist and changes made during review:
 - Placeholder scan: no TBD/TODO or unspecified implementation steps remain.
 - Interface consistency: `pushOutput`, `inflightDoH`, `geoipBatch`, `resolveFilter6`, `safeRun`, and `toNonNegativeInt` are named consistently across tasks.
 - Known external dependency: final HK verification requires the Netcatty session/tool to be available; if unavailable, local verification remains required and remote deployment must be reported as incomplete.
+
+## Completion Status
+
+All tasks implemented and verified.
+
+- Task 1: unique output names with automatic ` (n)` suffix
+- Task 2: resolver-scoped `doh:v3` cache + inflight request deduplication
+- Task 3: healthy-source-first fallback, bounded backoff, runtime overrides
+- Task 4: EDNS line fallback scoped per node
+- Task 5: GeoIP batch API with per-IP fallback
+- Task 6: all JSON host mappings honored
+- Task 7: `filter6` validation + safe process failures
+- Task 8: docs, migration note, local and public remote verification
+
+Final local result: `79 passed, 0 failed`; all three scripts pass `node --check`.
+
+Public bitz verification:
+
+- HTTP 200, 131,077 bytes, about 30.2 seconds
+- 445 nodes, 445 unique names, 0 duplicate names
+- 54 collision suffixes applied
+- manual `1.1.1.1` node remains present
+- CORS preflight 200 with `access-control-allow-origin: https://sub.kimma.org` and `vary: Origin`
