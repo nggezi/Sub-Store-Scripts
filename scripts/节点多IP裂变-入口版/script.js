@@ -223,6 +223,8 @@ async function operator(proxies = [], targetPlatform, context) {
   } catch (e) {}
 
   const manualIpMap = parseManualIpMap(CONFIG.manualIps, ProxyUtils);
+  const dohCacheTag = (CONFIG.dohs || []).join('|');
+  const inflightDoH = new Map();
 
   // 按映射表匹配文本；未命中返回空串（外层会走兜底命名）。
   const matchName = (text, map) => {
@@ -353,40 +355,50 @@ async function operator(proxies = [], targetPlatform, context) {
   // 单个域名解析：对某个 EDNS 线路发起 DoH，返回去重后的 IP 数组。
   // 多源轮询：一个源失败自动换下一个源重试；全失败才返回空结果（不抛错）。
   const resolve = async (domain, { name, ip }) => {
-    // 缓存 key 只跟域名/类型/线路有关，与具体 DoH 源无关（换个源结果应一致）。
-    // 带版本号（DOH_CACHE_VER）：旧版脚本写入的缓存结构与新版不兼容时，升版即可整体作废。
-    const id = `doh:v2:${domain}:${CONFIG.type}:${name}:${ip}`;
+    // 缓存 key 包含当前 DoH 源集合：切换自定义解析器时必须重新查询。
+    const id = `doh:v3:${domain}:${CONFIG.type}:${name}:${ip}:${dohCacheTag}`;
     const cached = cacheGet(id);
     if (cached) return cached;
+    const pending = inflightDoH.get(id);
+    if (pending) return await pending;
 
-    const targets = dohPlan();
-    for (const url of targets) {
-      try {
-        // ProxyUtils.doh 是 Sub-Store 内置的 DoH 工具；edns 传 IP 字符串即启用 ECS。
-        const res = await limitDoh(() => ProxyUtils.doh({ url, domain, type: CONFIG.type, edns: ip }));
-        const { answers } = res;
-        if (!Array.isArray(answers) || answers.length === 0) throw new Error('No answers');
-        let result = answers
-          .filter((i) => i && i.type === CONFIG.type) // 只取目标记录类型（A/AAAA）
-          .map((i) => i.data)
-          .filter(Boolean);
-        if (result.length === 0) throw new Error('No answers');
-        // data 可能是字符串或数组，flat 展平后去重，再过滤非法值。
-        result = [...new Set(result.flat())].filter((x) => ProxyUtils.isIP(x));
-        if (result.length === 0) throw new Error('No valid IP');
-        // 成功：清空该源的失败计数
-        onResolveOk(url);
-        const data = { ip, name, result };
-        cacheSet(id, data);
-        return data;
-      } catch (e) {
-        // 该源失败，按源累计并可能退避，再试下一个源
-        log(`resolve ${domain} via ${name || '?'} @ ${url} failed: ${(e && e.message) || e}`);
-        await onResolveFail(url);
+    const task = (async () => {
+      const targets = dohPlan();
+      for (const url of targets) {
+        try {
+          // ProxyUtils.doh 是 Sub-Store 内置的 DoH 工具；edns 传 IP 字符串即启用 ECS。
+          const res = await limitDoh(() => ProxyUtils.doh({ url, domain, type: CONFIG.type, edns: ip }));
+          const { answers } = res;
+          if (!Array.isArray(answers) || answers.length === 0) throw new Error('No answers');
+          let result = answers
+            .filter((i) => i && i.type === CONFIG.type) // 只取目标记录类型（A/AAAA）
+            .map((i) => i.data)
+            .filter(Boolean);
+          if (result.length === 0) throw new Error('No answers');
+          // data 可能是字符串或数组，flat 展平后去重，再过滤非法值。
+          result = [...new Set(result.flat())].filter((x) => ProxyUtils.isIP(x));
+          if (result.length === 0) throw new Error('No valid IP');
+          // 成功：清空该源的失败计数
+          onResolveOk(url);
+          const data = { ip, name, result };
+          cacheSet(id, data);
+          return data;
+        } catch (e) {
+          // 该源失败，按源累计并可能退避，再试下一个源
+          log(`resolve ${domain} via ${name || '?'} @ ${url} failed: ${(e && e.message) || e}`);
+          await onResolveFail(url);
+        }
       }
+      // 所有源都失败
+      return { ip, name, result: [] };
+    })();
+
+    inflightDoH.set(id, task);
+    try {
+      return await task;
+    } finally {
+      inflightDoH.delete(id);
     }
-    // 所有源都失败
-    return { ip, name, result: [] };
   };
 
   // 通用 JSON 请求：兼容 $substore.http.get 与 $httpClient.get 两种 Sub-Store HTTP API。

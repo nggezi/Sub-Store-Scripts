@@ -301,7 +301,7 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
       substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Prime Security Corp.","country":"香港","countryCode":"HK"}' }) } },
       cache,
     });
-    const dohTtl = writes.find((w) => w.key.startsWith('doh:v2:'));
+    const dohTtl = writes.find((w) => w.key.startsWith('doh:v3:'));
     const geoTtl = writes.find((w) => w.key.startsWith('geo:v3:'));
     check('入口版: DNS 缓存沿用默认 TTL', !!dohTtl && dohTtl.ttl === undefined, JSON.stringify(dohTtl));
     check('入口版: GeoIP 缓存沿用默认 TTL', !!geoTtl && geoTtl.ttl === undefined, JSON.stringify(geoTtl));
@@ -498,6 +498,47 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
       cache: new Map(),
     });
     check('入口版: 同前缀不同 IP 自动消除重名', new Set(out.map((node) => node.name)).size === out.length, JSON.stringify(out.map((node) => node.name)));
+  }
+  {
+    // 同一份缓存下切换 DoH 源时必须重新解析。
+    const cache = new Map();
+    const first = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'a.example', port: 443 }],
+      args: { dohs: ['https://one.example/dns-query'], resolveLimit: 9 },
+      utils: makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '1.1.1.1' }] }) }),
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","country":"美国","countryCode":"US"}' }) } },
+      cache,
+    });
+    const second = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'a.example', port: 443 }],
+      args: { dohs: ['https://two.example/dns-query'], resolveLimit: 9 },
+      utils: makeProxyUtils({ doh: async () => ({ answers: [{ type: 'A', data: '2.2.2.2' }] }) }),
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","country":"美国","countryCode":"US"}' }) } },
+      cache,
+    });
+    check('入口版: 切换 DoH 源不复用旧缓存', first[0].server === '1.1.1.1' && second[0].server === '2.2.2.2', first[0].server + ' -> ' + second[0].server);
+  }
+  {
+    // 两个节点共享同一域名时，相同的 DoH 请求应合并。
+    let calls = 0;
+    const utils = makeProxyUtils({
+      doh: async () => {
+        calls++;
+        await new Promise((r) => setTimeout(r, 5));
+        return { answers: [{ type: 'A', data: '3.3.3.3' }] };
+      },
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [
+        { name: 'A', type: 'vless', server: 'same.example', port: 443 },
+        { name: 'B', type: 'vless', server: 'same.example', port: 443 },
+      ],
+      args: {},
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","country":"美国","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: 相同域名并发解析只发一轮 DoH', calls === 9 && out.length === 2, 'calls=' + calls + ' out=' + out.length);
   }
 
   // ---------------- mihomo 域名替换 ----------------
