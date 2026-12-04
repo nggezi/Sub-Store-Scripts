@@ -18,7 +18,7 @@
 
 ## 配置
 
-所有可调项集中在脚本**顶部 `CONFIG` 对象**，改配置只看开头即可。其中 `edns` / `dohs` / `doh` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs` 支持在「脚本操作」参数里运行时覆盖（见下方「参数」），其余项需直接改 `CONFIG`：
+所有可调项集中在脚本**顶部 `CONFIG` 对象**，改配置只看开头即可。其中 `edns` / `wideedns` / `dohs` / `doh` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs` 支持在「脚本操作」参数里运行时覆盖（见下方「参数」），其余项需直接改 `CONFIG`：
 
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -28,7 +28,9 @@
 | `resolveBackoffMs` | `800` | 退避基础毫秒，实际等待 = base × 已退避轮次（线性） |
 | `resolveBackoffMaxMs` | `5000` | 单次退避等待上限 |
 | `type` | `A` | 记录类型：`A` 解析 IPv4，`AAAA` 解析 IPv6 |
-| `edns` | 三网各 3 个 | ECS 线路列表，`name` 为线路标签，`ip` 为对应运营商/地区客户端 IP |
+| `edns` | 三网各 1 个 | 默认 ECS 线路列表，`name` 为线路标签，`ip` 为对应运营商/地区客户端 IP |
+| `wideEdns` | `false` | 启用扩展区域线路；运行时参数 key 为 `wideedns` |
+| `wideEdnsLines` | 三网各 3 个 | `wideedns=true` 时替换默认 `edns` 的 9 条区域线路 |
 | `seq` | `false` | 命名是否带序号 |
 | `keepOriginal` | `false` | 是否额外保留一条原始域名节点 |
 | `noDoh` | `false` | 跳过 DoH，只使用手动 IP；运行时参数 key 为 `nodoh` |
@@ -41,25 +43,26 @@
 
 ## 参数
 
-在「脚本操作」的参数中填写 **键 / 值**，可运行时覆盖：`edns` / `dohs` / `doh` / `ip` / `nodoh` / `country` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs`。其中 `doh`/`dohs` 的值可直接粘一段 `nameserver:` 文本，脚本会自动抽取 DoH 地址（见下方「自定义 DoH」）。
+在「脚本操作」的参数中填写 **键 / 值**，可运行时覆盖：`edns` / `wideedns` / `dohs` / `doh` / `ip` / `nodoh` / `country` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs`。其中 `doh`/`dohs` 的值可直接粘一段 `nameserver:` 文本，脚本会自动抽取 DoH 地址（见下方「自定义 DoH」）。
 
-- 键 `edns`：JSON 数组，每个元素含 `name`（线路标签）和 `ip`（ECS 客户端 IP）
+- 键 `edns`：JSON 数组，每个元素含 `name`（线路标签）和 `ip`（ECS 客户端 IP）；自定义数组优先于 `wideedns`
+- 键 `wideedns`：`true` 时使用每运营商 3 个区域的 9 条扩展线路；默认 `false`，只用三网各 1 条
 
 ```json
 [
-  {"name":"移动-广州","ip":"111.47.229.151"},
-  {"name":"移动-杭州","ip":"112.17.0.1"},
-  {"name":"移动-北京","ip":"117.136.0.1"},
-  {"name":"电信-湖北","ip":"116.207.181.162"},
-  {"name":"电信-广东","ip":"113.108.0.1"},
-  {"name":"电信-上海","ip":"116.228.0.1"},
-  {"name":"联通-湖北","ip":"119.36.124.169"},
-  {"name":"联通-广东","ip":"221.4.0.1"},
-  {"name":"联通-北京","ip":"123.125.0.1"}
+  {"name":"移动","ip":"111.47.229.151"},
+  {"name":"电信","ip":"116.207.181.162"},
+  {"name":"联通","ip":"119.36.124.169"}
 ]
 ```
 
-默认三网线路：
+默认三网线路（各 1 条）：
+
+- 移动：广州 `111.47.229.151`
+- 电信：湖北 `116.207.181.162`
+- 联通：湖北 `119.36.124.169`
+
+设置 `wideedns=true` 后切换为：
 
 - 移动：广州、杭州、北京
 - 电信：湖北、广东、上海

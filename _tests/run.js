@@ -328,7 +328,7 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     check('入口版: 默认 DoH 并发为 3', maxActive === 3, 'maxActive=' + maxActive);
   }
   {
-    // 默认覆盖三大运营商，每个运营商三个不同区域的入口网段。
+    // 默认每运营商只使用一个入口网段。
     const seen = new Set();
     const utils = makeProxyUtils({
       doh: async (o) => { seen.add(o.edns); return { answers: [] }; },
@@ -341,11 +341,37 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
       cache: new Map(),
     });
     const expected = [
-      '111.47.229.151', '112.17.0.1', '117.136.0.1',
-      '116.207.181.162', '113.108.0.1', '116.228.0.1',
-      '119.36.124.169', '221.4.0.1', '123.125.0.1',
+      '111.47.229.151', '116.207.181.162', '119.36.124.169',
     ];
-    check('入口版: 默认 EDNS 为三网各三个', seen.size === 9 && expected.every((ip) => seen.has(ip)), [...seen].join(','));
+    check('入口版: 默认 EDNS 为三网各一个', seen.size === 3 && expected.every((ip) => seen.has(ip)), [...seen].join(','));
+  }
+  {
+    // wideedns=true 才启用每运营商三个区域的 9 条线路。
+    const seen = new Set();
+    const utils = makeProxyUtils({
+      doh: async (o) => { seen.add(o.edns); return { answers: [] }; },
+    });
+    await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'a.example.com', port: 443 }],
+      args: { wideedns: true },
+      utils,
+      substore: { info: () => {} },
+      cache: new Map(),
+    });
+    check('入口版: wideedns=true 使用 9 条 EDNS', seen.size === 9, [...seen].join(','));
+  }
+  {
+    // 自定义 edns 数组优先于 wideedns 预设。
+    const seen = new Set();
+    const utils = makeProxyUtils({ doh: async (o) => { seen.add(o.edns); return { answers: [] }; } });
+    await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'a.example.com', port: 443 }],
+      args: { wideedns: true, edns: [{ name: '自定义', ip: '8.8.4.4' }] },
+      utils,
+      substore: { info: () => {} },
+      cache: new Map(),
+    });
+    check('入口版: 自定义 edns 优先于 wideedns', seen.size === 1 && seen.has('8.8.4.4'), [...seen].join(','));
   }
   {
     // resolveLimit 必须限制实际 DoH 请求总数，而不是只限制同时处理的节点数。
@@ -683,7 +709,7 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
       substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","country":"美国","countryCode":"US"}' }) } },
       cache: new Map(),
     });
-    check('入口版: 相同域名并发解析只发一轮 DoH', calls === 9 && out.length === 2, 'calls=' + calls + ' out=' + out.length);
+    check('入口版: 相同域名并发解析只发一轮 DoH', calls === 3 && out.length === 2, 'calls=' + calls + ' out=' + out.length);
   }
   {
     // 失败源触发退避时，不能先等待再尝试下一个健康源。

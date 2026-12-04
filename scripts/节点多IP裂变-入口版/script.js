@@ -30,6 +30,7 @@
  *   seq            true / false。节点名称是否追加序号，默认 false。
  *   nodoh          true / false。true 时完全跳过 DoH，只用 ip 参数中的手动 IP。
  *   country        all / cn / nocn。按入口 IP 国家过滤结果，默认 all。
+ *   wideedns       true / false。true 时启用每运营商 3 个区域的 9 条 EDNS；默认每运营商 1 条。
  *   resolveLimit   正整数。全局同时进行的 DoH 请求数，默认 3。
  *   geoipLimit     正整数。同时查询归属地的 IP 数，默认 3。
  *   resolveRetries / resolveBackoffAfter / resolveBackoffMs / resolveBackoffMaxMs
@@ -82,15 +83,21 @@ async function operator(proxies = [], targetPlatform, context) {
     //   name：线路标签（解析失败时用于兜底命名，不参与最终入口命名）；
     //   ip：  ECS 用的客户端 IP（不同运营商/地区各填一个）。
     edns: [
-      // 移动：广州 / 杭州 / 北京
+      // 默认每运营商一条，降低 DoH 请求量。
+      { name: '移动', ip: '111.47.229.151' },
+      { name: '电信', ip: '116.207.181.162' },
+      { name: '联通', ip: '119.36.124.169' },
+    ],
+
+    // wideedns=true 时使用的扩展线路：每运营商 3 个区域。
+    wideEdns: false,
+    wideEdnsLines: [
       { name: '移动-广州', ip: '111.47.229.151' },
       { name: '移动-杭州', ip: '112.17.0.1' },
       { name: '移动-北京', ip: '117.136.0.1' },
-      // 电信：湖北 / 广东 / 上海
       { name: '电信-湖北', ip: '116.207.181.162' },
       { name: '电信-广东', ip: '113.108.0.1' },
       { name: '电信-上海', ip: '116.228.0.1' },
-      // 联通：湖北 / 广东 / 北京
       { name: '联通-湖北', ip: '119.36.124.169' },
       { name: '联通-广东', ip: '221.4.0.1' },
       { name: '联通-北京', ip: '123.125.0.1' },
@@ -153,6 +160,7 @@ async function operator(proxies = [], targetPlatform, context) {
   const log = (msg) => {
     try { if (typeof $substore !== 'undefined' && $substore && $substore.info) $substore.info(msg); } catch (e) {}
   };
+  let customEdns = false;
 
   // 从一段文本里提取 DoH 地址：既认「一行一个 URL」，也认 mihomo/Clash 风格的
   // `nameserver:` YAML 块（含 `- https://...` 子项），还认 JSON 数组/对象。
@@ -205,12 +213,12 @@ async function operator(proxies = [], targetPlatform, context) {
       }
       if (Array.isArray(arg)) {
         const edns = normalizeEdns(arg, ProxyUtils);
-        if (edns.length) CONFIG.edns = edns;
+        if (edns.length) { CONFIG.edns = edns; customEdns = true; }
         else log('ignored invalid $arguments edns array');
       } else if (arg && typeof arg === 'object') {
         if (arg.edns != null) {
           const edns = normalizeEdns(arg.edns, ProxyUtils);
-          if (edns.length) CONFIG.edns = edns;
+          if (edns.length) { CONFIG.edns = edns; customEdns = true; }
           else log('ignored invalid edns arguments; kept CONFIG.edns');
         }
         // dohs 优先（数组），其次 doh；
@@ -230,6 +238,7 @@ async function operator(proxies = [], targetPlatform, context) {
           if (country === 'all' || country === 'cn' || country === 'nocn') CONFIG.countryFilter = country;
           else log(`ignored invalid country=${arg.country}; expected all, cn or nocn`);
         }
+        if (arg.wideedns != null) CONFIG.wideEdns = arg.wideedns === true || arg.wideedns === 'true' || arg.wideedns === 1 || arg.wideedns === '1';
         if (arg.ip != null) CONFIG.manualIps = arg.ip;
         if (arg.resolveLimit != null) CONFIG.resolveLimit = toPositiveInt(arg.resolveLimit, CONFIG.resolveLimit, 32);
         if (arg.geoipLimit != null) CONFIG.geoipLimit = toPositiveInt(arg.geoipLimit, CONFIG.geoipLimit, 32);
@@ -244,6 +253,7 @@ async function operator(proxies = [], targetPlatform, context) {
       }
     }
   } catch (e) {}
+  if (!customEdns && CONFIG.wideEdns) CONFIG.edns = CONFIG.wideEdnsLines.slice();
 
   const manualIpMap = parseManualIpMap(CONFIG.manualIps, ProxyUtils);
   const dohCacheTag = (CONFIG.dohs || []).join('|');
