@@ -115,8 +115,7 @@ async function operator(proxies = [], targetPlatform, context) {
   const geoUrl =
     'https://raw.githubusercontent.com/xream/scripts/main/surge/modules/sub-store-scripts/' +
     `check/http_meta_geo.js#${internal ? 'internal&' : ''}geo&retries=${retries}&timeout=${timeout}&cache` +
-    `&http_meta_host=${metaHost}&http_meta_port=${metaPort}` +
-    `&api=${encodeURIComponent('https://api.ipify.org')}`
+    `&http_meta_host=${metaHost}&http_meta_port=${metaPort}`
 
   // 入口检测：直接查节点服务器 IP 的归属，不经代理
   // internal 时用 GeoIP 库离线解析，省掉一次 HTTP 请求
