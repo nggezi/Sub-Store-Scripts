@@ -54,8 +54,8 @@ async function operator(proxies = [], targetPlatform, context) {
       'https://cloudflare-dns.com/dns-query',
       'https://dns.quad9.net/dns-query',
     ].join('\n'),
-    retries: '3',
-    timeout: '4000',
+    retries: '1',
+    timeout: '10000',
     // 步骤 4（IPv6 解析）的过滤模式，对齐源 JSON（entrance-geo-test-http-meta.json）
     //   'IPOnly'   = 只保留已成 IP 的节点（源 JSON 行为，默认）
     //   'disabled' = 不过滤，解析失败的域名节点保留（旧脚本行为，用 #filter6=disabled 还原）
