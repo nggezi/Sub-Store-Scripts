@@ -27,6 +27,8 @@
  *
  * 用法：
  *   订阅 → 节点操作 → 脚本操作 → 填本脚本的 raw 链接，可带 `#` 参数覆盖 CONFIG
+ *   hosts 参数：格式同 mihomo hosts，支持文本 `old.example: new.example` 或 JSON 对象；
+ *   映射会在步骤 1 之前先替换节点 server，未命中的节点保持不变。
  *   默认 internal=auto：有本地 GeoIP 库就用本地库，缺库自动回退在线 ip-api
  *   例：https://raw.githubusercontent.com/nggezi/Sub-Store-Scripts/main/scripts/入口落地检测/script.js
  */
@@ -67,6 +69,16 @@ async function operator(proxies = [], targetPlatform, context) {
   // ========================================================================
 
   const args = typeof $arguments !== 'undefined' && $arguments ? $arguments : {}
+  const hostMap = parseHosts(extractHostsText(args.hosts === undefined ? '' : args.hosts))
+  if (Object.keys(hostMap).length) {
+    proxies = (proxies || []).map((proxy) => {
+      if (proxy && proxy.server && Object.prototype.hasOwnProperty.call(hostMap, proxy.server)) {
+        return { ...proxy, server: hostMap[proxy.server] }
+      }
+      return proxy
+    })
+    console.log(`[SCOPE] INFO: hosts 替换 ${Object.keys(hostMap).length} 条映射`)
+  }
   const dnsUrl = args.dnsUrl === undefined ? CONFIG.dnsUrl : String(args.dnsUrl)
   const rawInternal = args.internal === undefined ? CONFIG.internal : args.internal
 
@@ -352,6 +364,45 @@ function resolveFilter6(value, fallback) {
   if (normalized === 'IPOnly' || normalized === 'disabled') return normalized
   console.error(`[SCOPE] ERROR: 无效的 filter6 "${normalized}"，已回退到 IPOnly`)
   return 'IPOnly'
+}
+
+// 从字符串、JSON 字符串或对象中取出 hosts 文本。
+function extractHostsText(arg) {
+  if (Array.isArray(arg)) {
+    return arg.map((item) => extractHostsText(item)).filter(Boolean).join('\n')
+  }
+  if (arg && typeof arg === 'object') {
+    if (typeof arg.hosts === 'string') return arg.hosts
+    const source = arg.hosts && typeof arg.hosts === 'object' ? arg.hosts : arg
+    return Object.entries(source)
+      .filter(([key, value]) => key !== 'hosts' && value != null && typeof value !== 'object')
+      .map(([key, value]) => `${key}: ${String(value)}`)
+      .join('\n')
+  }
+  let s = String(arg || '').trim()
+  if (s.startsWith('{') || s.startsWith('[') || s.startsWith('"')) {
+    try {
+      const parsed = JSON.parse(s)
+      if (parsed && typeof parsed === 'object') return extractHostsText(parsed)
+      return String(parsed == null ? '' : parsed)
+    } catch (e) {}
+  }
+  return s
+}
+
+// 解析 hosts 文本；使用无原型对象避免原型键误匹配。
+function parseHosts(text) {
+  const hosts = Object.create(null)
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const t = line.trim()
+    if (!t || t.startsWith('#')) continue
+    const m = t.match(/^["']?([^"':]+?)["']?\s*:\s*(.+)$/)
+    if (!m) continue
+    const key = m[1].trim()
+    const val = m[2].trim().replace(/^["']|["']$/g, '')
+    if (key && key !== 'hosts' && val) hosts[key] = val
+  }
+  return hosts
 }
 
 // `#internal` 解析出来是 true，`#internal=false` 是字符串，统一成布尔值

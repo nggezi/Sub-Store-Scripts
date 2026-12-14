@@ -966,6 +966,47 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     } catch (e) { error = e && e.message; }
     check('入口落地检测: process 抛错时不向外抛出', !error && calls > 0, error || ('calls=' + calls));
   }
+  {
+    // hosts 替换应在入口检测前执行。
+    const seen = [];
+    const utils = makeProxyUtils({
+      process: async (list, steps) => {
+        seen.push(...list.map((node) => node.server));
+        return list;
+      },
+    });
+    await runScript('scripts/入口落地检测/script.js', {
+      proxies: [
+        { name: 'Old', type: 'vless', server: 'old.example', port: 443 },
+        { name: 'Keep', type: 'vless', server: 'keep.example', port: 443 },
+      ],
+      args: { hosts: 'old.example: new.example' },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: 'ok' }) } },
+      cache: new Map(),
+      options: {},
+    });
+    check('入口落地检测: hosts 文本在检测前替换', seen.includes('new.example') && seen.includes('keep.example') && !seen.includes('old.example'), seen.join(','));
+  }
+  {
+    // JSON 多键 hosts 也应全部生效。
+    const seen = [];
+    const utils = makeProxyUtils({
+      process: async (list) => { seen.push(...list.map((node) => node.server)); return list; },
+    });
+    await runScript('scripts/入口落地检测/script.js', {
+      proxies: [
+        { name: 'A', type: 'vless', server: 'a.example', port: 443 },
+        { name: 'B', type: 'vless', server: 'b.example', port: 443 },
+      ],
+      args: { hosts: { 'a.example': 'x.example', 'b.example': 'y.example' } },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: 'ok' }) } },
+      cache: new Map(),
+      options: {},
+    });
+    check('入口落地检测: hosts JSON 多键全部替换', seen.includes('x.example') && seen.includes('y.example') && !seen.includes('a.example') && !seen.includes('b.example'), seen.join(','));
+  }
 
   // ---------------- 回归：Script Filter/Operator 的 content 必须是完整函数定义 ----------------
   // Sub-Store 用 dh(name, content) 拼成 new Function(..., content + " return name")，
