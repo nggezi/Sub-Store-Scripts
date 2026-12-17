@@ -40,11 +40,8 @@
 | `restore_domain` | `true` | `#restore_domain=false` | 输出前把 `server` 还原成原始域名（解析成功的节点 `server` 会被替换成 IP，原域名保存在 `_domain`） |
 | `retries` | `1` | `#retries=2` | 每个检测请求的重试次数 |
 | `timeout` | `1999` | `#timeout=3000` | 每个检测请求的超时（毫秒） |
-| `hosts` | 空 | `#hosts=old.example%3A%20new.example` | 检测前先替换节点 `server`，格式同 mihomo hosts，支持文本或 JSON 对象 |
 
 可选 DNS 提供方：`Ali`（223.6.6.6）/ `Tencent`（119.28.28.28）/ `Google` / `Cloudflare` / `Custom` / `IP-API`。
-
-`hosts` 会在第一步之前执行，因此后续 DNS 解析、入口检测和落地检测看到的都是替换后的域名。未命中的 `server` 保持原样。合并后不需要再单独添加 `mihomo节点域名替换` 步骤；旧脚本仍保留以兼容已有链接。
 
 > **DNS 默认值与源 JSON 不同，这是有意改动。** 源 JSON 用 `Google` + `Cloudflare` 且 `filter=IPOnly`，两者在国内可能不通；解析失败不会报错（只打日志），但步骤 4 的 `filter=IPOnly` 会把仍是域名的节点**静默丢掉**，表现为订阅里节点莫名减少。故默认改为 `Custom` + 多厂商 DoH（国内源置前）并发查询。要还原源 JSON 的 DNS 行为：`#dns4=Google&dns6=Cloudflare`；若既要源 DNS 又想保留解析失败的节点，再加 `#filter6=disabled`。
 >
