@@ -18,7 +18,7 @@
 
 ## 配置
 
-所有可调项集中在脚本**顶部 `CONFIG` 对象**，改配置只看开头即可。其中 `edns` / `wideedns` / `dohs` / `doh` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs` 支持在「脚本操作」参数里运行时覆盖（见下方「参数」），其余项需直接改 `CONFIG`：
+所有可调项集中在脚本**顶部 `CONFIG` 对象**，改配置只看开头即可。其中 `edns` / `wideedns` / `dohs` / `doh` / `hosts` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs` 支持在「脚本操作」参数里运行时覆盖（见下方「参数」），其余项需直接改 `CONFIG`：
 
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -35,6 +35,7 @@
 | `keepOriginal` | `false` | 是否额外保留一条原始域名节点 |
 | `noDoh` | `false` | 跳过 DoH，只使用手动 IP；运行时参数 key 为 `nodoh` |
 | `countryFilter` | `all` | 入口国家过滤；运行时参数 key 为 `country` |
+| `hosts` | 空 | 解析前替换节点 server，运行时参数 key 同为 `hosts` |
 | `manualIps` | 空 | 手动补充 IP；运行时参数 key 为 `ip` |
 | `resolveLimit` | `3` | 全局同时进行的 DoH 请求数 |
 | `geoipLimit` | `3` | 批量查询失败后的逐项补查并发 |
@@ -43,7 +44,7 @@
 
 ## 参数
 
-在「脚本操作」的参数中填写 **键 / 值**，可运行时覆盖：`edns` / `wideedns` / `dohs` / `doh` / `ip` / `nodoh` / `country` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs`。其中 `doh`/`dohs` 的值可直接粘一段 `nameserver:` 文本，脚本会自动抽取 DoH 地址（见下方「自定义 DoH」）。
+在「脚本操作」的参数中填写 **键 / 值**，可运行时覆盖：`edns` / `wideedns` / `dohs` / `doh` / `hosts` / `ip` / `nodoh` / `country` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs`。其中 `doh`/`dohs` 的值可直接粘一段 `nameserver:` 文本，脚本会自动抽取 DoH 地址（见下方「自定义 DoH」）。
 
 - 键 `edns`：JSON 数组，每个元素含 `name`（线路标签）和 `ip`（ECS 客户端 IP）；自定义数组优先于 `wideedns`
 - 键 `wideedns`：`true` 时使用每运营商 3 个区域的 9 条扩展线路；默认 `false`，只用三网各 1 条
@@ -72,6 +73,7 @@
 
 - 键 `dohs`：JSON 数组，DoH 服务器列表（优先），如 `["https://doh.pub/dns-query","https://dns.alidns.com/dns-query"]`
 - 键 `doh`：单个 DoH 服务器地址（兼容旧写法，会转成单元素 `dohs`），如 `https://223.6.6.6/dns-query`
+- 键 `hosts`：在 DoH 和 `ip` 匹配之前替换节点 `server`，支持 hosts 文本或 JSON 多键对象
 - 键 `ip`：手动确认的入口 IP，格式为 `域名:IP1;IP2`，一行一个域名，支持 `*` 通配符；命中的域名会把公开解析结果和手动 IP 合并、去重后一起裂变
 - 键 `nodoh`：`true` 时完全跳过 DoH，只使用 `ip` 参数中的手动地址；未命中手动映射的域名保持原节点。默认 `false`
 - 键 `country`：`all` / `cn` / `nocn`，按入口 IP 的国家过滤；默认 `all`
@@ -86,6 +88,15 @@
 > ```
 
 ### 手动补充 IP
+
+`hosts` 参数和独立脚本 `mihomo节点域名替换` 格式一致：
+
+```text
+old.example: new.example
+other.example: alias.example
+```
+
+替换在 DoH 解析前完成；因此 `ip` 参数应填写替换后的域名（上例中为 `new.example`）。未命中的 server 保持原样。
 
 有些链路存在没有公开在域名解析里的入口 IP，可以把它们写在 `ip` 参数中：
 

@@ -456,6 +456,37 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     check('入口版: nodoh=false 保持公开和手动合并', out.length === 3 && out.some((node) => node.server === '1.1.1.1'), JSON.stringify(out.map((node) => node.server)));
   }
   {
+    // hosts 替换必须在 DoH 解析前执行。
+    const seenDomains = [];
+    const utils = makeProxyUtils({
+      doh: async (o) => {
+        seenDomains.push(o.domain);
+        return { answers: [{ type: 'A', data: '8.8.8.8' }] };
+      },
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'Old', type: 'vless', server: 'old.example', port: 443 }],
+      args: { hosts: 'old.example: new.example' },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","country":"美国","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: hosts 替换在 DoH 前执行', seenDomains.length === 3 && seenDomains.every((domain) => domain === 'new.example'), seenDomains.join(','));
+    check('入口版: hosts 替换保留原节点名', out[0] && out[0].name === '美国8 - Old', out[0] && out[0].name);
+  }
+  {
+    // hosts 替换后，ip 参数按替换后的域名匹配；JSON 多键同样生效。
+    const utils = makeProxyUtils();
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'Old', type: 'vless', server: 'old.example', port: 443 }],
+      args: { hosts: { 'old.example': 'new.example' }, ip: 'new.example:1.1.1.1', nodoh: true },
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","country":"美国","countryCode":"US"}' }) } },
+      cache: new Map(),
+    });
+    check('入口版: hosts 替换后手动 IP 按新域名匹配', out.length === 1 && out[0].server === '1.1.1.1', JSON.stringify(out.map((node) => node.server)));
+  }
+  {
     // country=cn：同一节点只保留 countryCode=CN 的入口 IP。
     const utils = makeProxyUtils({
       doh: async (o) => ({ answers: [{ type: 'A', data: o.edns === '111.47.229.151' ? '1.1.1.1' : '2.2.2.2' }] }),

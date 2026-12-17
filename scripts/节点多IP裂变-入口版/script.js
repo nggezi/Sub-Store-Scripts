@@ -31,6 +31,8 @@
  *   nodoh          true / false。true 时完全跳过 DoH，只用 ip 参数中的手动 IP。
  *   country        all / cn / nocn。按入口 IP 国家过滤结果，默认 all。
  *   wideedns       true / false。true 时启用每运营商 3 个区域的 9 条 EDNS；默认每运营商 1 条。
+ *   hosts          字符串或对象。在 DoH 解析前按 hosts 映射替换节点 server，支持
+ *                  文本 `old.example: new.example`（可多行）或 JSON 多键对象。
  *   resolveLimit   正整数。全局同时进行的 DoH 请求数，默认 3。
  *   geoipLimit     正整数。同时查询归属地的 IP 数，默认 3。
  *   resolveRetries / resolveBackoffAfter / resolveBackoffMs / resolveBackoffMaxMs
@@ -118,6 +120,9 @@ async function operator(proxies = [], targetPlatform, context) {
     // 手动补充 IP（参数 key=ip）。格式：域名:IP1;IP2，可写多行。
     // 命中的域名会把这些 IP 追加到公开 DoH 解析结果之后，统一去重。
     manualIps: '',
+
+    // hosts 映射（参数 key=hosts）：命中节点先替换 server，再进入 DoH 与 ip 匹配。
+    hosts: '',
 
     // 并发限制：
     //   resolveLimit：全局同时最多几个 DoH 请求；默认 3。
@@ -240,6 +245,7 @@ async function operator(proxies = [], targetPlatform, context) {
         }
         if (arg.wideedns != null) CONFIG.wideEdns = arg.wideedns === true || arg.wideedns === 'true' || arg.wideedns === 1 || arg.wideedns === '1';
         if (arg.ip != null) CONFIG.manualIps = arg.ip;
+        if (arg.hosts != null) CONFIG.hosts = arg.hosts;
         if (arg.resolveLimit != null) CONFIG.resolveLimit = toPositiveInt(arg.resolveLimit, CONFIG.resolveLimit, 32);
         if (arg.geoipLimit != null) CONFIG.geoipLimit = toPositiveInt(arg.geoipLimit, CONFIG.geoipLimit, 32);
         if (arg.resolveRetries != null) CONFIG.resolveRetries = toPositiveInt(arg.resolveRetries, CONFIG.resolveRetries, 16);
@@ -255,6 +261,9 @@ async function operator(proxies = [], targetPlatform, context) {
   } catch (e) {}
   if (!customEdns && CONFIG.wideEdns) CONFIG.edns = CONFIG.wideEdnsLines.slice();
 
+  const hostResult = applyHosts(proxies, CONFIG.hosts);
+  proxies = hostResult.proxies;
+  if (hostResult.count) log(`hosts replaced ${hostResult.count} mappings`);
   const manualIpMap = parseManualIpMap(CONFIG.manualIps, ProxyUtils);
   const dohCacheTag = (CONFIG.dohs || []).join('|');
   const inflightDoH = new Map();
@@ -824,6 +833,62 @@ function lookupManualIps(index, domain) {
     }
   }
   return best;
+}
+
+// 从字符串、JSON 字符串或对象中取出 hosts 文本。
+function extractHostsText(arg) {
+  if (Array.isArray(arg)) {
+    return arg.map((item) => extractHostsText(item)).filter(Boolean).join('\n');
+  }
+  if (arg && typeof arg === 'object') {
+    if (typeof arg.hosts === 'string') return arg.hosts;
+    const source = arg.hosts && typeof arg.hosts === 'object' ? arg.hosts : arg;
+    return Object.entries(source)
+      .filter(([key, value]) => key !== 'hosts' && value != null && typeof value !== 'object')
+      .map(([key, value]) => `${key}: ${String(value)}`)
+      .join('\n');
+  }
+  let s = String(arg || '').trim();
+  if (s.startsWith('{') || s.startsWith('[') || s.startsWith('"')) {
+    try {
+      const parsed = JSON.parse(s);
+      if (parsed && typeof parsed === 'object') return extractHostsText(parsed);
+      return String(parsed == null ? '' : parsed);
+    } catch (e) {}
+  }
+  return s;
+}
+
+// 解析 hosts 文本；使用无原型对象避免原型键误匹配。
+function parseHosts(text) {
+  const hosts = Object.create(null);
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || t.startsWith('#')) continue;
+    const m = t.match(/^["']?([^"':]+?)["']?\s*:\s*(.+)$/);
+    if (!m) continue;
+    const key = m[1].trim();
+    const val = m[2].trim().replace(/^["']|["']$/g, '');
+    if (key && key !== 'hosts' && val) hosts[key] = val;
+  }
+  return hosts;
+}
+
+// 在保持节点其他字段不变的前提下，按 hosts 映射替换 server。
+function applyHosts(proxies, value) {
+  const map = parseHosts(extractHostsText(value));
+  const count = Object.keys(map).length;
+  const list = Array.isArray(proxies) ? proxies : [];
+  if (!count) return { proxies: list, count: 0 };
+  return {
+    count,
+    proxies: list.map((proxy) => {
+      if (proxy && proxy.server && Object.prototype.hasOwnProperty.call(map, proxy.server)) {
+        return { ...proxy, server: map[proxy.server] };
+      }
+      return proxy;
+    }),
+  };
 }
 
 // 简单并发信号量：限制真正同时在飞的异步任务数量。
