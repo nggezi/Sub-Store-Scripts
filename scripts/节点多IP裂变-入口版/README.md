@@ -18,11 +18,13 @@
 
 ## 配置
 
-所有可调项集中在脚本**顶部 `CONFIG` 对象**，改配置只看开头即可。其中 `edns` / `wideedns` / `dohs` / `doh` / `hosts` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs` 支持在「脚本操作」参数里运行时覆盖（见下方「参数」），其余项需直接改 `CONFIG`：
+所有可调项集中在脚本**顶部 `CONFIG` 对象**，改配置只看开头即可。其中 `edns` / `wideedns` / `dohs` / `doh` / `httpecs` / `dohua` / `hosts` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs` 支持在「脚本操作」参数里运行时覆盖（见下方「参数」），其余项需直接改 `CONFIG`：
 
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
 | `dohs` | 腾讯/阿里/Cloudflare/Google/Quad9 | DoH 服务器列表，多源轮询；失败自动换源（参数 `doh`/`dohs` 可覆盖，支持粘 `nameserver` 文本） |
+| `httpEcs` | `false` | 兼容隐式 ECS 网关：不发送 DNS ECS，改用 HTTP 客户端 IP 头；运行时参数 key 为 `httpecs` |
+| `dohUserAgent` | `mihomo/1.19.0` | `httpecs=true` 时发送的 User-Agent；运行时参数 key 为 `dohua` |
 | `resolveRetries` | `3` | 单条解析最多尝试几个 DoH 源（换源重试上限） |
 | `resolveBackoffAfter` | `2` | 连续失败达该次数后插入退避等待（0 = 关闭） |
 | `resolveBackoffMs` | `800` | 退避基础毫秒，实际等待 = base × 已退避轮次（线性） |
@@ -44,7 +46,7 @@
 
 ## 参数
 
-在「脚本操作」的参数中填写 **键 / 值**，可运行时覆盖：`edns` / `wideedns` / `dohs` / `doh` / `hosts` / `ip` / `nodoh` / `country` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs`。其中 `doh`/`dohs` 的值可直接粘一段 `nameserver:` 文本，脚本会自动抽取 DoH 地址（见下方「自定义 DoH」）。
+在「脚本操作」的参数中填写 **键 / 值**，可运行时覆盖：`edns` / `wideedns` / `dohs` / `doh` / `httpecs` / `dohua` / `hosts` / `ip` / `nodoh` / `country` / `seq` / `resolveLimit` / `geoipLimit` / `resolveRetries` / `resolveBackoffAfter` / `resolveBackoffMs` / `resolveBackoffMaxMs`。其中 `doh`/`dohs` 的值可直接粘一段 `nameserver:` 文本，脚本会自动抽取 DoH 地址（见下方「自定义 DoH」）。
 
 - 键 `edns`：JSON 数组，每个元素含 `name`（线路标签）和 `ip`（ECS 客户端 IP）；自定义数组优先于 `wideedns`
 - 键 `wideedns`：`true` 时使用每运营商 3 个区域的 9 条扩展线路；默认 `false`，只用三网各 1 条
@@ -73,6 +75,8 @@
 
 - 键 `dohs`：JSON 数组，DoH 服务器列表（优先），如 `["https://doh.pub/dns-query","https://dns.alidns.com/dns-query"]`
 - 键 `doh`：单个 DoH 服务器地址（兼容旧写法，会转成单元素 `dohs`），如 `https://223.6.6.6/dns-query`
+- 键 `httpecs`：`true` 时兼容“HTTP 头隐式 ECS”的 DoH 网关；默认 `false`，走标准 EDNS ECS
+- 键 `dohua`：`httpecs=true` 时的 User-Agent，默认 `mihomo/1.19.0`
 - 键 `hosts`：在 DoH 和 `ip` 匹配之前替换节点 `server`，支持 hosts 文本或 JSON 多键对象
 - 键 `ip`：手动确认的入口 IP，格式为 `域名:IP1;IP2`，一行一个域名，支持 `*` 通配符；命中的域名会把公开解析结果和手动 IP 合并、去重后一起裂变
 - 键 `nodoh`：`true` 时完全跳过 DoH，只使用 `ip` 参数中的手动地址；未命中手动映射的域名保持原节点。默认 `false`
@@ -163,6 +167,30 @@ nameserver:
 - 非 URL 行（缩进、`nameserver:`、`#` 注释）会被自动忽略；
 - 参数若是**纯文本**（非 JSON、非键/值对象），脚本会把它整段当作 DoH 配置文本处理。
 
+### HTTP 隐式 ECS 网关（`httpecs=true`）
+
+有些私有 DoH 网关不使用标准 EDNS ECS，而是根据 HTTP 来源判断运营商；显式 ECS 反而会落回公共 CNAME/GeoDNS。设置 `httpecs=true` 后：
+
+- DNS 查询不附带 ECS/OPT
+- 把每条 `edns` 线路的 `ip` 分别写入 `CF-Connecting-IP` 和 `True-Client-IP`
+- 使用 `dohua` 指定的 User-Agent，默认 `mihomo/1.19.0`
+- `doh`/`dohs` 应只填写支持该模式的网关地址
+- 网关 URL 中的 token/query 不会明文进入缓存键，只参与摘要
+
+示例：
+
+```text
+doh: https://gateway.example/api-query/<token>
+httpecs: true
+dohua: mihomo/1.19.0
+```
+
+link 模式需要把参数放在 `#` 后并 URL 编码，例如：
+
+```text
+#noCache&httpecs=true&doh=https%3A%2F%2Fgateway.example%2Fapi-query%2Ftoken
+```
+
 **默认值**：不填时用 `CONFIG` 里的默认值。
 
 > 若日志出现 `HTTP/2: headers timeout`，说明 DoH 服务器超时/被限速。脚本会自动换 `dohs` 里的下一个源重试；若经常出现，可多配几个源、或调大 `resolveBackoffMs`。
@@ -184,7 +212,7 @@ nameserver:
 - 地理定位用 ip-api.com（免费，有速率限制）。Node 版优先每批最多 100 个 IP 调 `/batch`，批量失败或缺项时按 `geoipLimit` 逐项补查；结果按 IP 缓存（key 带版本号 `geo:v3:`）。
 - ip-api 免费接口使用明文 HTTP；涉及隐私或不可信网络时，可改用自建代理或本地 MMDB。
 - ip-api 用 `lang=zh-CN`，查询 `isp` / `org` / `as` / `asname`。国内 IP（`CN`）先按公司表识别 BGP/云厂商，再按承载网识别电信/移动/联通；海外或国内未命中时显示国家/地区名；地理定位完全失败才回退到 EDNS 线路名。
-- 解析用「多 DoH 源轮询 + 失败换源重试 + 连续失败线性退避」，缓解单源被限速；解析结果按「域名+类型+ECS 线路+当前 DoH 源集合」缓存（key 带版本号 `doh:v3:`），切换 `doh`/`dohs` 会重新解析。
+- 解析用「多 DoH 源轮询 + 失败换源重试 + 连续失败线性退避」，缓解单源被限速；解析结果按「域名+类型+线路+模式+UA+DoH 源摘要」缓存（key 带版本号 `doh:v4:`），切换 `doh`/`dohs`、`httpecs` 或 `dohua` 会重新解析。
 - 输入节点不会被原地修改；异常路径也会剥离 `_domain` / `_resolved_ips`，不会把内部字段带进订阅。
 - 解析和地理定位都做了并发限制，避免一次性打爆接口。
 - 若以 `mode=link`（远程链接）方式引入本脚本，可在链接末尾加 `#noCache`，让 Sub-Store 每次都重新拉取脚本内容、不吃脚本下载缓存。

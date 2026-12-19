@@ -22,6 +22,9 @@
  *   dohs           JSON 数组。DoH 服务器列表，例如：
  *                  ["https://doh.pub/dns-query","https://dns.alidns.com/dns-query"]
  *   doh            字符串。单个 DoH 地址，也支持直接粘贴 nameserver: YAML 文本。
+ *   httpecs        true / false。true 时不发送 DNS ECS，改用 CF-Connecting-IP、
+ *                  True-Client-IP 和 UA 让 DoH 网关按客户端 IP 做隐式分流；默认 false。
+ *   dohua          字符串。httpecs=true 时发送的 User-Agent，默认 mihomo/1.19.0。
  *   ip             字符串。手动补充未公开的入口 IP，一行一个域名，支持 * 通配符，多个 IP 用分号分隔：
  *                    google.com:1.1.1.1;2.2.2.2
  *                    *.google.com:3.3.3.3
@@ -61,6 +64,10 @@ async function operator(proxies = [], targetPlatform, context) {
       'https://dns.google/dns-query',
       'https://dns.quad9.net/dns-query',
     ],
+
+    // true 时不带 ECS，使用 HTTP 头 CF-Connecting-IP / True-Client-IP + UA 兼容隐式 ECS 网关。
+    httpEcs: false,
+    dohUserAgent: 'mihomo/1.19.0',
 
     // 单条解析最多尝试几个 DoH 源（换源重试次数上限）。
     // 例：3 → 最多依次试 3 个不同的源，全失败才算这条解析失败。
@@ -235,6 +242,11 @@ async function operator(proxies = [], targetPlatform, context) {
           const urls = extractDohUrls(arg.doh);
           if (urls.length) CONFIG.dohs = urls;
         }
+        if (arg.httpecs != null) CONFIG.httpEcs = arg.httpecs === true || arg.httpecs === 'true' || arg.httpecs === 1 || arg.httpecs === '1';
+        if (arg.dohua != null) {
+          const ua = String(arg.dohua).trim();
+          if (ua) CONFIG.dohUserAgent = ua;
+        }
         // seq 兼容 true / 'true' / 1 / '1'
         if (arg.seq != null) CONFIG.seq = arg.seq === true || arg.seq === 'true' || arg.seq === 1 || arg.seq === '1';
         if (arg.nodoh != null) CONFIG.noDoh = arg.nodoh === true || arg.nodoh === 'true' || arg.nodoh === 1 || arg.nodoh === '1';
@@ -265,7 +277,7 @@ async function operator(proxies = [], targetPlatform, context) {
   proxies = hostResult.proxies;
   if (hostResult.count) log(`hosts replaced ${hostResult.count} mappings`);
   const manualIpMap = parseManualIpMap(CONFIG.manualIps, ProxyUtils);
-  const dohCacheTag = (CONFIG.dohs || []).join('|');
+  const dohCacheTag = `${CONFIG.httpEcs ? 'http' : 'ecs'}:${hashString(`${CONFIG.dohUserAgent}\n${(CONFIG.dohs || []).join('\n')}`)}`;
   const inflightDoH = new Map();
 
   // 按映射表匹配文本；未命中返回空串（外层会走兜底命名）。
@@ -398,7 +410,7 @@ async function operator(proxies = [], targetPlatform, context) {
   // 多源轮询：一个源失败自动换下一个源重试；全失败才返回空结果（不抛错）。
   const resolve = async (domain, { name, ip }) => {
     // 缓存 key 包含当前 DoH 源集合：切换自定义解析器时必须重新查询。
-    const id = `doh:v3:${domain}:${CONFIG.type}:${name}:${ip}:${dohCacheTag}`;
+    const id = `doh:v4:${domain}:${CONFIG.type}:${name}:${ip}:${dohCacheTag}`;
     const cached = cacheGet(id);
     if (cached) return cached;
     const pending = inflightDoH.get(id);
@@ -409,8 +421,9 @@ async function operator(proxies = [], targetPlatform, context) {
       let maxWait = 0;
       for (const url of targets) {
         try {
-          // ProxyUtils.doh 是 Sub-Store 内置的 DoH 工具；edns 传 IP 字符串即启用 ECS。
-          const res = await limitDoh(() => ProxyUtils.doh({ url, domain, type: CONFIG.type, edns: ip }));
+          const res = await limitDoh(() => (CONFIG.httpEcs
+            ? implicitDohFetch(url, domain, CONFIG.type, ip)
+            : ProxyUtils.doh({ url, domain, type: CONFIG.type, edns: ip })));
           const { answers } = res;
           if (!Array.isArray(answers) || answers.length === 0) throw new Error('No answers');
           let result = answers
@@ -472,6 +485,35 @@ async function operator(proxies = [], targetPlatform, context) {
       }
     } catch (e) {}
     return null;
+  };
+
+  // 隐式 ECS 网关：不发送 DNS ECS，用 HTTP 客户端 IP 头和 UA 触发网关按运营商返回 A 记录。
+  const implicitDohFetch = async (url, domain, type, clientIp) => {
+    const query = buildDohQuery(domain, type, ProxyUtils);
+    const dns = base64Url(query, ProxyUtils);
+    const target = `${url}${String(url).includes('?') ? '&' : '?'}dns=${encodeURIComponent(dns)}`;
+    const headers = {
+      Accept: 'application/dns-message',
+      'User-Agent': CONFIG.dohUserAgent,
+      'CF-Connecting-IP': String(clientIp),
+      'True-Client-IP': String(clientIp),
+    };
+    let res = null;
+    try {
+      if (typeof $substore !== 'undefined' && $substore && $substore.http && $substore.http.get) {
+        res = await $substore.http.get({ url: target, headers, 'binary-mode': true, encoding: null, timeout: 8000 });
+      }
+    } catch (e) {}
+    if (!res) {
+      try {
+        if (typeof $httpClient !== 'undefined' && $httpClient && $httpClient.get) {
+          res = await $httpClient.get(target, { headers, 'binary-mode': true, encoding: null, timeout: 8000 });
+        }
+      } catch (e) {}
+    }
+    if (!res) throw new Error('implicit DoH request failed');
+    const raw = res.bodyBytes !== undefined ? res.bodyBytes : (res.body !== undefined ? res.body : res.data);
+    return decodeDohResponse(raw, type, ProxyUtils);
   };
 
   const GEO_FIELDS = 'status,message,isp,org,as,asname,country,countryCode';
@@ -889,6 +931,139 @@ function applyHosts(proxies, value) {
       return proxy;
     }),
   };
+}
+
+function hashString(text) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const input = String(text || '');
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ code, 0x85ebca6b);
+    h2 ^= h2 >>> 13;
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function getBufferImpl(ProxyUtils) {
+  try {
+    if (ProxyUtils && ProxyUtils.Buffer && typeof ProxyUtils.Buffer.from === 'function') return ProxyUtils.Buffer;
+  } catch (e) {}
+  try {
+    if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') return Buffer;
+  } catch (e) {}
+  return null;
+}
+
+// 构造最小 RFC 8484 DNS 查询报文：不附加 OPT/ECS。
+function buildDohQuery(domain, type, ProxyUtils) {
+  const B = getBufferImpl(ProxyUtils);
+  if (!B) throw new Error('Buffer unavailable');
+  const labels = String(domain || '').replace(/\.$/, '').split('.').filter(Boolean);
+  if (!labels.length) throw new Error('Empty DoH domain');
+  const header = B.alloc(12);
+  header.writeUInt16BE(0, 0);
+  header.writeUInt16BE(0x0100, 2);
+  header.writeUInt16BE(1, 4);
+  const chunks = [header];
+  for (const label of labels) {
+    const bytes = B.from(label, 'ascii');
+    if (!bytes.length || bytes.length > 63) throw new Error('Invalid DNS label');
+    chunks.push(B.from([bytes.length]), bytes);
+  }
+  chunks.push(B.from([0]));
+  const tail = B.alloc(4);
+  tail.writeUInt16BE(type === 'AAAA' ? 28 : 1, 0);
+  tail.writeUInt16BE(1, 2);
+  chunks.push(tail);
+  return B.concat(chunks);
+}
+
+function base64Url(buffer, ProxyUtils) {
+  return buffer.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function toBuffer(value, ProxyUtils) {
+  const B = getBufferImpl(ProxyUtils);
+  if (!B || value == null) return null;
+  try {
+    if (typeof B.isBuffer === 'function' && B.isBuffer(value)) return value;
+    if (typeof value === 'string') return B.from(value, 'binary');
+    if (typeof ArrayBuffer !== 'undefined' && value instanceof ArrayBuffer) return B.from(new Uint8Array(value));
+    if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(value)) return B.from(value.buffer, value.byteOffset, value.byteLength);
+    if (value.type === 'Buffer' && Array.isArray(value.data)) return B.from(value.data);
+    if (Array.isArray(value)) return B.from(value);
+  } catch (e) {}
+  return null;
+}
+
+function skipDnsName(buffer, offset) {
+  let pos = offset;
+  let guard = 0;
+  while (pos < buffer.length && guard++ < 128) {
+    const len = buffer[pos];
+    if ((len & 0xc0) === 0xc0) return pos + 2;
+    if (len === 0) return pos + 1;
+    if (len & 0xc0) throw new Error('Invalid DNS name');
+    pos += len + 1;
+  }
+  throw new Error('Truncated DNS name');
+}
+
+function formatIPv6(buffer, offset) {
+  const groups = [];
+  for (let i = 0; i < 8; i++) groups.push(buffer.readUInt16BE(offset + i * 2).toString(16));
+  let bestStart = -1;
+  let bestLen = 1;
+  for (let i = 0; i < groups.length;) {
+    if (groups[i] !== '0') { i++; continue; }
+    let j = i;
+    while (j < groups.length && groups[j] === '0') j++;
+    if (j - i > bestLen) { bestStart = i; bestLen = j - i; }
+    i = j;
+  }
+  if (bestStart === -1) return groups.join(':');
+  const left = groups.slice(0, bestStart).join(':');
+  const right = groups.slice(bestStart + bestLen).join(':');
+  if (!left && !right) return '::';
+  if (!left) return `::${right}`;
+  if (!right) return `${left}::`;
+  return `${left}::${right}`;
+}
+
+function decodeDohResponse(value, type, ProxyUtils) {
+  const buffer = toBuffer(value, ProxyUtils);
+  if (!buffer || buffer.length < 12) throw new Error('Invalid DoH response');
+  const flags = buffer.readUInt16BE(2);
+  if ((flags & 0x8000) === 0) throw new Error('DoH response is not a reply');
+  const rcode = flags & 0x0f;
+  if (rcode !== 0) throw new Error(`DoH rcode=${rcode}`);
+  const qd = buffer.readUInt16BE(4);
+  const an = buffer.readUInt16BE(6);
+  let offset = 12;
+  for (let i = 0; i < qd; i++) {
+    offset = skipDnsName(buffer, offset);
+    if (offset + 4 > buffer.length) throw new Error('Truncated DNS question');
+    offset += 4;
+  }
+  const want = type === 'AAAA' ? 28 : 1;
+  const answers = [];
+  for (let i = 0; i < an; i++) {
+    offset = skipDnsName(buffer, offset);
+    if (offset + 10 > buffer.length) throw new Error('Truncated DNS answer');
+    const recordType = buffer.readUInt16BE(offset);
+    const rdlength = buffer.readUInt16BE(offset + 8);
+    const dataOffset = offset + 10;
+    if (dataOffset + rdlength > buffer.length) throw new Error('Truncated DNS rdata');
+    if (recordType === want && want === 1 && rdlength === 4) {
+      answers.push({ type: 'A', data: `${buffer[dataOffset]}.${buffer[dataOffset + 1]}.${buffer[dataOffset + 2]}.${buffer[dataOffset + 3]}` });
+    } else if (recordType === want && want === 28 && rdlength === 16) {
+      answers.push({ type: 'AAAA', data: formatIPv6(buffer, dataOffset) });
+    }
+    offset = dataOffset + rdlength;
+  }
+  return { answers };
 }
 
 // 简单并发信号量：限制真正同时在飞的异步任务数量。

@@ -26,8 +26,32 @@ function makeProxyUtils(over = {}) {
     getFlag: (cc) => (cc ? '[flag:' + cc + ']' : ''),
     process: async (list) => list,
     MMDB: function MMDB() { return { geoip: () => ({}), ipaso: () => ({}) }; },
+    Buffer,
   };
   return Object.assign(base, over);
+}
+
+function dnsWireName(name) {
+  const labels = String(name).replace(/\.$/, '').split('.').filter(Boolean);
+  return Buffer.concat([...labels.map((label) => Buffer.concat([Buffer.from([label.length]), Buffer.from(label, 'ascii')])), Buffer.from([0])]);
+}
+
+function dnsAAnswer(name, ip) {
+  const question = dnsWireName(name);
+  const header = Buffer.alloc(12);
+  header.writeUInt16BE(0, 0);
+  header.writeUInt16BE(0x8180, 2);
+  header.writeUInt16BE(1, 4);
+  header.writeUInt16BE(1, 6);
+  const tail = Buffer.alloc(4);
+  tail.writeUInt16BE(1, 0);
+  tail.writeUInt16BE(1, 2);
+  const answer = Buffer.concat([
+    Buffer.from([0xc0, 0x0c]),
+    Buffer.from([0, 1, 0, 1, 0, 0, 0, 60, 0, 4]),
+    Buffer.from(ip.split('.').map(Number)),
+  ]);
+  return Buffer.concat([header, question, tail, answer]);
 }
 
 // 在沙箱里跑 operator(...)
@@ -301,7 +325,7 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
       substore: { info: () => {}, http: { get: async () => ({ body: '{"status":"success","isp":"Prime Security Corp.","country":"香港","countryCode":"HK"}' }) } },
       cache,
     });
-    const dohTtl = writes.find((w) => w.key.startsWith('doh:v3:'));
+    const dohTtl = writes.find((w) => w.key.startsWith('doh:v4:'));
     const geoTtl = writes.find((w) => w.key.startsWith('geo:v3:'));
     check('入口版: DNS 缓存沿用默认 TTL', !!dohTtl && dohTtl.ttl === undefined, JSON.stringify(dohTtl));
     check('入口版: GeoIP 缓存沿用默认 TTL', !!geoTtl && geoTtl.ttl === undefined, JSON.stringify(geoTtl));
@@ -485,6 +509,54 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
       cache: new Map(),
     });
     check('入口版: hosts 替换后手动 IP 按新域名匹配', out.length === 1 && out[0].server === '1.1.1.1', JSON.stringify(out.map((node) => node.server)));
+  }
+  {
+    // httpecs=true：不调用 ProxyUtils.doh，改用无 ECS 的 DoH HTTP GET + 客户端 IP 头。
+    const requests = [];
+    const cache = new Map();
+    const token = 'gateway-secret-token';
+    let builtinDohCalls = 0;
+    const utils = makeProxyUtils({
+      doh: async () => { builtinDohCalls++; throw new Error('builtin doh should not run'); },
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'httpecs.example', port: 443 }],
+      args: {
+        dohs: [`https://gateway.example/api-query/${token}`],
+        httpecs: true,
+        dohua: 'mihomo/1.19.0',
+        edns: [{ name: '移动-广州', ip: '117.136.0.1' }],
+      },
+      utils,
+      substore: {
+        info: () => {},
+        http: {
+          get: async (opts) => {
+            const url = typeof opts === 'string' ? opts : opts.url;
+            if (String(url).includes('gateway.example')) {
+              requests.push(opts);
+              return { body: dnsAAnswer('httpecs.example', '9.9.9.9') };
+            }
+            return { body: '{"status":"success","isp":"Example","country":"美国","countryCode":"US"}' };
+          },
+        },
+      },
+      cache,
+    });
+    const req = requests[0] || {};
+    const reqUrl = new URL(req.url || 'https://invalid/');
+    const b64 = reqUrl.searchParams.get('dns') || '';
+    const wire = Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    const noOptLength = 12 + dnsWireName('httpecs.example').length + 4;
+    check('入口版: httpecs 使用自定义 HTTP DoH 路径', builtinDohCalls === 0 && requests.length === 1, 'builtin=' + builtinDohCalls + ' custom=' + requests.length);
+    check(
+      '入口版: httpecs 发送客户端 IP 与 UA 请求头',
+      req.headers && req.headers['CF-Connecting-IP'] === '117.136.0.1' && req.headers['True-Client-IP'] === '117.136.0.1' && req.headers['User-Agent'] === 'mihomo/1.19.0',
+      JSON.stringify(req.headers)
+    );
+    check('入口版: httpecs 的 DNS 报文不含 ECS/OPT', wire.length === noOptLength, 'len=' + wire.length + ' expected=' + noOptLength);
+    check('入口版: httpecs DoH 响应可解析', out.length === 1 && out[0].server === '9.9.9.9', JSON.stringify(out));
+    check('入口版: DoH 缓存键不泄漏网关 token', ![...cache.keys()].some((key) => String(key).includes(token)), [...cache.keys()].join(','));
   }
   {
     // country=cn：同一节点只保留 countryCode=CN 的入口 IP。
