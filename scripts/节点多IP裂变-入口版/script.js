@@ -24,6 +24,7 @@
  *   doh            字符串。单个 DoH 地址，也支持直接粘贴 nameserver: YAML 文本。
  *   httpecs        true / false。true 时不发送 DNS ECS，改用 CF-Connecting-IP、
  *                  True-Client-IP 和 UA 让 DoH 网关按客户端 IP 做隐式分流；默认 false。
+ *                  未显式传 edns 时默认使用三网各两个（南部+东部）共 6 条地址。
  *   dohua          字符串。httpecs=true 时发送的 User-Agent，默认 mihomo/1.19.0。
  *   ip             字符串。手动补充未公开的入口 IP，一行一个域名，支持 * 通配符，多个 IP 用分号分隔：
  *                    google.com:1.1.1.1;2.2.2.2
@@ -110,6 +111,16 @@ async function operator(proxies = [], targetPlatform, context) {
       { name: '联通-湖北', ip: '119.36.124.169' },
       { name: '联通-广东', ip: '221.4.0.1' },
       { name: '联通-北京', ip: '123.125.0.1' },
+    ],
+
+    // httpecs=true 且未显式传 edns / 未开 wideedns 时使用的线路：三网各两个（南部 + 东部）。
+    httpEcsLines: [
+      { name: '移动-广州', ip: '111.47.229.151' },
+      { name: '移动-杭州', ip: '112.17.0.1' },
+      { name: '电信-广东', ip: '113.108.0.1' },
+      { name: '电信-上海', ip: '116.228.0.1' },
+      { name: '联通-广东', ip: '221.4.0.1' },
+      { name: '联通-上海', ip: '58.247.0.1' },
     ],
 
     // 命名是否带序号。false →「电信119 - 原名」；true →「电信119 1 - 原名」。
@@ -271,7 +282,10 @@ async function operator(proxies = [], targetPlatform, context) {
       }
     }
   } catch (e) {}
-  if (!customEdns && CONFIG.wideEdns) CONFIG.edns = CONFIG.wideEdnsLines.slice();
+  if (!customEdns) {
+    if (CONFIG.wideEdns) CONFIG.edns = CONFIG.wideEdnsLines.slice();
+    else if (CONFIG.httpEcs) CONFIG.edns = CONFIG.httpEcsLines.slice();
+  }
 
   const hostResult = applyHosts(proxies, CONFIG.hosts);
   proxies = hostResult.proxies;

@@ -559,6 +559,42 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     check('入口版: DoH 缓存键不泄漏网关 token', ![...cache.keys()].some((key) => String(key).includes(token)), [...cache.keys()].join(','));
   }
   {
+    // httpecs=true 且未显式传 edns 时，使用三网各两个（南部 + 东部）的 6 条默认头。
+    const pairs = [];
+    const utils = makeProxyUtils({
+      doh: async () => { throw new Error('httpecs preset should not call ProxyUtils.doh'); },
+    });
+    const out = await runScript('scripts/节点多IP裂变-入口版/script.js', {
+      proxies: [{ name: 'X', type: 'vless', server: 'preset.example', port: 443 }],
+      args: { dohs: ['https://gateway.example/api-query/token'], httpecs: true },
+      utils,
+      substore: {
+        info: () => {},
+        http: {
+          get: async (opts) => {
+            const url = typeof opts === 'string' ? opts : opts.url;
+            if (String(url).includes('gateway.example')) {
+              pairs.push([opts.headers['CF-Connecting-IP'], opts.headers['True-Client-IP']]);
+              return { body: dnsAAnswer('preset.example', '9.9.9.9') };
+            }
+            return { body: '{"status":"success","isp":"Example","country":"中国","countryCode":"CN"}' };
+          },
+        },
+      },
+      cache: new Map(),
+    });
+    const expected = [
+      ['111.47.229.151', '111.47.229.151'],
+      ['112.17.0.1', '112.17.0.1'],
+      ['113.108.0.1', '113.108.0.1'],
+      ['116.228.0.1', '116.228.0.1'],
+      ['221.4.0.1', '221.4.0.1'],
+      ['58.247.0.1', '58.247.0.1'],
+    ];
+    check('入口版: httpecs 默认使用三网各两个地址', pairs.length === 6 && expected.every((pair) => pairs.some((item) => item[0] === pair[0] && item[1] === pair[1])), JSON.stringify(pairs));
+    check('入口版: httpecs 默认 6 条地址可解析', out.length === 1 && out[0].server === '9.9.9.9', JSON.stringify(out));
+  }
+  {
     // country=cn：同一节点只保留 countryCode=CN 的入口 IP。
     const utils = makeProxyUtils({
       doh: async (o) => ({ answers: [{ type: 'A', data: o.edns === '111.47.229.151' ? '1.1.1.1' : '2.2.2.2' }] }),

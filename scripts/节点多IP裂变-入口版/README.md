@@ -33,6 +33,7 @@
 | `edns` | 三网各 1 个 | 默认 ECS 线路列表，`name` 为线路标签，`ip` 为对应运营商/地区客户端 IP |
 | `wideEdns` | `false` | 启用扩展区域线路；运行时参数 key 为 `wideedns` |
 | `wideEdnsLines` | 三网各 3 个 | `wideedns=true` 时替换默认 `edns` 的 9 条区域线路 |
+| `httpEcsLines` | 三网各 2 个 | `httpecs=true` 且未自定义 `edns`/`wideedns` 时使用的 6 条南部+东部线路 |
 | `seq` | `false` | 命名是否带序号 |
 | `keepOriginal` | `false` | 是否额外保留一条原始域名节点 |
 | `noDoh` | `false` | 跳过 DoH，只使用手动 IP；运行时参数 key 为 `nodoh` |
@@ -176,6 +177,11 @@ nameserver:
 - 使用 `dohua` 指定的 User-Agent，默认 `mihomo/1.19.0`
 - `doh`/`dohs` 应只填写支持该模式的网关地址
 - 网关 URL 中的 token/query 不会明文进入缓存键，只参与摘要
+- 未显式传 `edns` 且未开 `wideedns` 时，默认使用 6 条线路：
+  - 移动：广州 `111.47.229.151`、杭州 `112.17.0.1`
+  - 电信：广东 `113.108.0.1`、上海 `116.228.0.1`
+  - 联通：广东 `221.4.0.1`、上海 `58.247.0.1`
+- 优先级：自定义 `edns` > `wideedns=true` 的 9 条 > `httpecs` 的 6 条 > 标准模式默认 3 条
 
 示例：
 
