@@ -1105,6 +1105,10 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     } catch (e) { error = e && e.message; }
     check('入口落地检测: process 抛错时不向外抛出', !error && calls > 0, error || ('calls=' + calls));
   }
+  {
+    const src = fs.readFileSync(path.join(ROOT, 'scripts/入口落地检测/script.js'), 'utf8');
+    check('入口落地检测: 落地检测忽略失败缓存', /http_meta_geo\.js#[\s\S]*?disable_failed_cache/.test(src), 'missing disable_failed_cache');
+  }
 
   // ---------------- 回归：Script Filter/Operator 的 content 必须是完整函数定义 ----------------
   // Sub-Store 用 dh(name, content) 拼成 new Function(..., content + " return name")，

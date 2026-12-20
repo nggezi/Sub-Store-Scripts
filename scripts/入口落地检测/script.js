@@ -112,9 +112,10 @@ async function operator(proxies = [], targetPlatform, context) {
   // 落地检测：经 http-meta 起核心，用节点出口访问 IP 查询接口
   // internal 时响应视为纯文本 IP，改由本地 GeoIP 库解析（默认接口换为 checkip.amazonaws.com）
   // http_meta_host/port 可自定义 http-meta 地址（默认 127.0.0.1:9876）
+  // disable_failed_cache：保留成功缓存，但失败节点每次重试，避免一次 http-meta 故障把落地检测永久锁死。
   const geoUrl =
     'https://raw.githubusercontent.com/xream/scripts/main/surge/modules/sub-store-scripts/' +
-    `check/http_meta_geo.js#${internal ? 'internal&' : ''}geo&retries=${retries}&timeout=${timeout}&cache` +
+    `check/http_meta_geo.js#${internal ? 'internal&' : ''}geo&retries=${retries}&timeout=${timeout}&cache&disable_failed_cache` +
     `&http_meta_host=${metaHost}&http_meta_port=${metaPort}`
 
   // 入口检测：直接查节点服务器 IP 的归属，不经代理
