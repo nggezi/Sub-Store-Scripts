@@ -24,6 +24,8 @@
  *   - 需要本地跑 http-meta（https://github.com/xream/http-meta），默认 127.0.0.1:9876
  *     App 版（Surge/Loon）没有 http-meta，整条链会报错，请改用 xream 的 geo.js
  *   - Node.js 版 Sub-Store 需设置 SUB_STORE_FRONTEND_BACKEND_PATH（脚本操作的通用要求）
+ *   - 自动把 AnyTLS 节点的 idle-session-check-interval / idle-session-timeout /
+ *     min-idle-session 里 "30s" 这类纯数字+s 的值转成整数秒，避免 http-meta 的 mihomo 解析失败
  *
  * 用法：
  *   订阅 → 节点操作 → 脚本操作 → 填本脚本的 raw 链接，可带 `#` 参数覆盖 CONFIG
@@ -67,6 +69,9 @@ async function operator(proxies = [], targetPlatform, context) {
   // ========================================================================
 
   const args = typeof $arguments !== 'undefined' && $arguments ? $arguments : {}
+  const normalizedProxies = normalizeDetectorProxies(proxies)
+  proxies = normalizedProxies.proxies
+  if (normalizedProxies.changed) console.log(`[SCOPE] INFO: 已规范化 ${normalizedProxies.changed} 个 AnyTLS 节点的时长字段`)
   const dnsUrl = args.dnsUrl === undefined ? CONFIG.dnsUrl : String(args.dnsUrl)
   const rawInternal = args.internal === undefined ? CONFIG.internal : args.internal
 
@@ -353,6 +358,30 @@ function resolveFilter6(value, fallback) {
   if (normalized === 'IPOnly' || normalized === 'disabled') return normalized
   console.error(`[SCOPE] ERROR: 无效的 filter6 "${normalized}"，已回退到 IPOnly`)
   return 'IPOnly'
+}
+
+// 仅处理 AnyTLS 节点的三个时长字段，且只把纯数字+s（如 "30s"）转成整数秒。
+// 其它类型节点、其它字段、其它格式一律原样保留，避免误改。
+function normalizeDetectorProxies(proxies) {
+  const fields = ['idle-session-check-interval', 'idle-session-timeout', 'min-idle-session']
+  let changed = 0
+  const list = (Array.isArray(proxies) ? proxies : []).map((proxy) => {
+    if (!proxy || typeof proxy !== 'object') return proxy
+    if (String(proxy.type || '').toLowerCase() !== 'anytls') return proxy
+    let copy = null
+    for (const field of fields) {
+      const value = proxy[field]
+      if (typeof value !== 'string') continue
+      const match = value.trim().match(/^(\d+)s$/i)
+      if (!match) continue
+      if (!copy) copy = { ...proxy }
+      copy[field] = Number(match[1])
+    }
+    if (!copy) return proxy
+    changed += 1
+    return copy
+  })
+  return { proxies: list, changed }
 }
 
 // `#internal` 解析出来是 true，`#internal=false` 是字符串，统一成布尔值

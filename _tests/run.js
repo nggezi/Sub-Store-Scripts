@@ -1109,6 +1109,45 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     const src = fs.readFileSync(path.join(ROOT, 'scripts/入口落地检测/script.js'), 'utf8');
     check('入口落地检测: 落地检测忽略失败缓存', /http_meta_geo\.js#[\s\S]*?disable_failed_cache/.test(src), 'missing disable_failed_cache');
   }
+  {
+    // AnyTLS 的时长字段需要是整数秒，否则 http-meta 的 mihomo 核心会整体启动失败。
+    // 只处理 AnyTLS 节点三个已知字段的 "数字+s" 写法，其它值和非 AnyTLS 节点不动。
+    const seen = [];
+    const utils = makeProxyUtils({
+      process: async (list) => { seen.push(...list.map((node) => ({ ...node }))); return list; },
+    });
+    const input = [
+      {
+        name: 'AnyTLS', type: 'anytls', server: 'a.example', port: 443,
+        'idle-session-check-interval': '30s',
+        'idle-session-timeout': '30s',
+        'min-idle-session': 5,
+      },
+      {
+        name: 'AnyTLS-Other', type: 'anytls', server: 'b.example', port: 443,
+        'idle-session-timeout': '30m',
+        'min-idle-session': 'abc',
+        'other-field': '30s',
+      },
+      { name: 'Not-AnyTLS', type: 'vless', server: 'c.example', port: 443, 'idle-session-timeout': '30s' },
+    ];
+    await runScript('scripts/入口落地检测/script.js', {
+      proxies: input,
+      args: {},
+      utils,
+      substore: { info: () => {}, http: { get: async () => ({ body: 'ok' }) } },
+      cache: new Map(),
+      options: {},
+    });
+    const byName = Object.fromEntries(seen.map((node) => [node.name, node]));
+    const anytls = byName['AnyTLS'] || {};
+    const other = byName['AnyTLS-Other'] || {};
+    const plain = byName['Not-AnyTLS'] || {};
+    check('入口落地检测: AnyTLS 时长 30s 转为整数秒', anytls['idle-session-check-interval'] === 30 && anytls['idle-session-timeout'] === 30 && anytls['min-idle-session'] === 5, JSON.stringify(anytls));
+    check('入口落地检测: AnyTLS 其它格式与字段不被误改', other['idle-session-timeout'] === '30m' && other['min-idle-session'] === 'abc' && other['other-field'] === '30s', JSON.stringify(other));
+    check('入口落地检测: 非 AnyTLS 节点不被修改', plain['idle-session-timeout'] === '30s', JSON.stringify(plain));
+    check('入口落地检测: 规范化不修改输入节点', input[0]['idle-session-timeout'] === '30s', JSON.stringify(input[0]));
+  }
 
   // ---------------- 回归：Script Filter/Operator 的 content 必须是完整函数定义 ----------------
   // Sub-Store 用 dh(name, content) 拼成 new Function(..., content + " return name")，

@@ -58,6 +58,7 @@
 - **`filter=IPOnly`**：步骤 4 之后仍不是 IP 的域名节点会被丢掉（解析失败、或标了 `_no-resolve`）。**解析失败不会报错**，所以 DNS 选不通的提供方会让域名节点静默消失——见上方 DNS 说明；需要保留这些节点时用 `#filter6=disabled`。
 - **重名判定**：步骤 11 按**改名后**的 `name` 判重，追加上标且不加连接符（`link` 为空）。
 - **未命中不改写**：解析不到、检测失败的节点保留原名（或按可得单边信息命名），不会被筛掉。
+- **AnyTLS 时长字段**：检测前只把 `type: anytls` 节点的 `idle-session-check-interval` / `idle-session-timeout` / `min-idle-session` 中 `30s` 这类“纯数字+s”的值转成整数秒，其它格式、其它字段和非 AnyTLS 节点保持原样；只改副本，不改传入节点。
 
 ### 降级策略（重要）
 
