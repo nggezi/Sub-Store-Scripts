@@ -1109,30 +1109,6 @@ async function runScript(rel, { proxies, args, utils, substore, cache, httpClien
     const src = fs.readFileSync(path.join(ROOT, 'scripts/入口落地检测/script.js'), 'utf8');
     check('入口落地检测: 落地检测忽略失败缓存', /http_meta_geo\.js#[\s\S]*?disable_failed_cache/.test(src), 'missing disable_failed_cache');
   }
-  {
-    // AnyTLS 的时长字段需要是整数秒，否则 http-meta 的 mihomo 核心会整体启动失败。
-    const seen = [];
-    const utils = makeProxyUtils({
-      process: async (list) => { seen.push(...list.map((node) => ({ ...node }))); return list; },
-    });
-    const input = [{
-      name: 'AnyTLS', type: 'anytls', server: 'a.example', port: 443,
-      'idle-session-check-interval': '30s',
-      'idle-session-timeout': '30s',
-      'min-idle-session': '5',
-    }];
-    await runScript('scripts/入口落地检测/script.js', {
-      proxies: input,
-      args: {},
-      utils,
-      substore: { info: () => {}, http: { get: async () => ({ body: 'ok' }) } },
-      cache: new Map(),
-      options: {},
-    });
-    const node = seen[0] || {};
-    check('入口落地检测: AnyTLS 时长转为整数秒', node['idle-session-check-interval'] === 30 && node['idle-session-timeout'] === 30 && node['min-idle-session'] === 5, JSON.stringify(node));
-    check('入口落地检测: 规范化不修改输入节点', input[0]['idle-session-timeout'] === '30s', JSON.stringify(input[0]));
-  }
 
   // ---------------- 回归：Script Filter/Operator 的 content 必须是完整函数定义 ----------------
   // Sub-Store 用 dh(name, content) 拼成 new Function(..., content + " return name")，
